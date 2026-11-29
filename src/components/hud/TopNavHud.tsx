@@ -164,6 +164,7 @@ export const TopNavHud: React.FC<TopNavHudProps> = ({
               soundEngine.playClick();
               onToggleExplorerMode();
             }}
+            aria-label={explorerMode ? 'Mode: Free Explore K–12 (click to switch to Campaign Lock)' : 'Mode: Campaign Lock (click to switch to Free Explore)'}
             title={
               explorerMode
                 ? 'Free Explore ON: Jump directly into any Grade K–12 topic. Click to switch to Campaign Progression.'
@@ -176,7 +177,7 @@ export const TopNavHud: React.FC<TopNavHudProps> = ({
             }`}
           >
             {explorerMode ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{explorerMode ? 'Free Explore K–12' : 'Campaign Lock'}</span>
+            <span>{explorerMode ? 'Free Explore' : 'Campaign Lock'}</span>
           </button>
 
           <button

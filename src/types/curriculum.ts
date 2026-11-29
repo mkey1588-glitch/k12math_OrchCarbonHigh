@@ -189,12 +189,31 @@ export interface ChallengeQuestion {
 
 export interface NodeProgress {
   stars: 0 | 1 | 2 | 3;
+  arcadeStars: 0 | 1 | 2 | 3;
   highScore: number;
   learnDone: boolean;
   lab2dDone: boolean;
   studio3dDone: boolean;
   questDone: boolean;
+  solvedQuestIds: string[];
+}
+
+export interface TopicAccessResult {
+  unlocked: boolean;
+  mastered: boolean;
+  missingDirectPrereqIds: string[];
+  nextActionablePrereqId: string | null;
 }
 
 export type WorldViewMode = '3d-cosmos' | '2d-map' | 'curriculum-grid';
 export type ArenaDimension = 'learn' | 'lab2d' | 'studio3d' | 'challenge';
+
+export interface SessionState {
+  worldView: WorldViewMode;
+  selectedNodeId: string;
+  activeArenaNodeId: string | null;
+  activeDimension: ArenaDimension;
+  activeApproachKey: ExplanatoryApproach['key'];
+  challengeSubMode: 'quest' | 'arcade';
+  questStageIdx: number;
+}

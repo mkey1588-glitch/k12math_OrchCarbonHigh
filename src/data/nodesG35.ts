@@ -290,11 +290,12 @@ export const NODES_G35: MathNode[] = [
     lab2d: {
       kind: 'fraction-pizza-bars',
       title: 'Fraction Pizza & Common-Denominator Bar Lab',
-      instructions: 'Adjust two fractions A/B and C/D, watch the visual bars subdivide into a Common Denominator grid, and toggle between Bar, Pizza, and Number Line!',
+      instructions:
+        'Adjust Fraction A and Fraction B sliders, switch between Fraction Bars, Pizza Wheels, and Number Line views, and compare Decimal Tenths vs Hundredths grids!',
       discoveryPrompts: [
-        'Set Fraction 1 to 1/2 and Fraction 2 to 2/4 — verify their shaded widths align identically!',
-        'Set 1/3 + 1/4 and watch both bars split into 12ths to reveal 7/12.',
-        'Compare 0.4 (4/10) against 0.35 (35/100) to see why 0.4 is larger.',
+        'Set Fraction A to 1/2 and Fraction B to 2/4 — verify their shaded regions align identically!',
+        'Set Fraction A to 1/3 and Fraction B to 1/4 so both subdivide into 12ths and sum to 7/12.',
+        'In the Decimal-Fraction Comparator, set Tenths = 4/10 (0.40) and Hundredths = 35/100 (0.35) to verify why 0.4 > 0.35!',
       ],
     },
     studio3d: {

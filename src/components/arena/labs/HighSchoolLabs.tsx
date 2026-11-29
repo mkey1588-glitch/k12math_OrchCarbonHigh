@@ -1,8 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lab2DKind } from '../../../types/curriculum';
+import {
+  INTEGRATION_MODEL,
+  INTEGRATION_RULES,
+  INTEGRATION_RULE_META,
+  IntegrationRule,
+} from '../../../data/mathModels';
+import { ValidatedDiscoveryState } from '../Lab2DPanel';
 import { soundEngine } from '../../../audio/soundEngine';
 
-export const HighSchoolLabRenderer: React.FC<{ kind: Lab2DKind }> = ({ kind }) => {
+export const HighSchoolLabRenderer: React.FC<{
+  kind: Lab2DKind;
+  onDiscoveryUpdate?: (items: ValidatedDiscoveryState[]) => void;
+}> = ({ kind, onDiscoveryUpdate }) => {
   switch (kind) {
     case 'quadratic-projectile':
       return <QuadraticProjectileLab />;
@@ -23,7 +33,7 @@ export const HighSchoolLabRenderer: React.FC<{ kind: Lab2DKind }> = ({ kind }) =
     case 'derivative-tangent-lab':
       return <DerivativeTangentLab />;
     case 'riemann-integral-ftc':
-      return <RiemannIntegralFTCLab />;
+      return <RiemannIntegralFTCLab onDiscoveryUpdate={onDiscoveryUpdate} />;
     default:
       return null;
   }
@@ -80,7 +90,7 @@ const QuadraticProjectileLab: React.FC = () => {
         </label>
         <label className="block text-slate-300">
           Vertex k (height): <strong>{k}</strong>
-          <input type="range" min={-6} max={12} step={1} value={k} onChange={(e) => setK(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input type="range" min={-6} max={16} step={1} value={k} onChange={(e) => setK(Number(e.target.value))} className="numina-slider w-full mt-1" />
         </label>
         <div className="p-2.5 rounded-xl bg-slate-900 text-emerald-300 font-mono">
           {hasRoots
@@ -478,10 +488,11 @@ const VectorMatrixGridLab: React.FC = () => {
               {label}: <strong>{m[idx].toFixed(1)}</strong>
               <input
                 type="range"
-                min={-2}
-                max={2}
+                min={-4}
+                max={4}
                 step={0.5}
                 value={m[idx]}
+                aria-label={`Matrix entry ${label}`}
                 onChange={(e) => {
                   const next: [number, number, number, number] = [...m] as [number, number, number, number];
                   next[idx] = Number(e.target.value);
@@ -618,7 +629,7 @@ const SequenceLimitMicroscopeLab: React.FC = () => {
         </div>
         <label className="block text-xs text-slate-300">
           Terms n = {steps}
-          <input type="range" min={1} max={16} value={steps} onChange={(e) => setSteps(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input type="range" min={1} max={20} value={steps} onChange={(e) => setSteps(Number(e.target.value))} className="numina-slider w-full mt-1" />
         </label>
         <label className="block text-xs text-slate-300">
           Ratio r = {ratio.toFixed(2)} (|r| &lt; 1 converges!)
@@ -717,7 +728,7 @@ const DerivativeTangentLab: React.FC = () => {
         </label>
         <label className="block text-amber-300">
           Step Δx → 0: <strong>{dx.toFixed(2)}</strong>
-          <input type="range" min={0.02} max={1.8} step={0.02} value={dx} onChange={(e) => setDx(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input type="range" min={0.01} max={1.8} step={0.01} value={dx} onChange={(e) => setDx(Number(e.target.value))} className="numina-slider w-full mt-1" />
         </label>
 
         <div className="p-3 rounded-xl bg-slate-950 border border-white/10 font-mono space-y-1">
@@ -729,74 +740,192 @@ const DerivativeTangentLab: React.FC = () => {
   );
 };
 
-// 10. Riemann Sum & FTC Lab
-const RiemannIntegralFTCLab: React.FC = () => {
+// 10. Riemann Sum & FTC Lab (Derived 100% from INTEGRATION_MODEL)
+const RiemannIntegralFTCLab: React.FC<{
+  onDiscoveryUpdate?: (items: ValidatedDiscoveryState[]) => void;
+}> = ({ onDiscoveryUpdate }) => {
   const [n, setN] = useState(6);
-  const [b, setB] = useState(3);
-  const [rule, setRule] = useState<'left' | 'mid' | 'right'>('mid');
+  const [b, setB] = useState(INTEGRATION_MODEL.defaultUpper);
+  const [rule, setRule] = useState<IntegrationRule>('mid');
+  const [testedMethods, setTestedMethods] = useState<Record<IntegrationRule, boolean>>({
+    left: false,
+    mid: true,
+    right: false,
+    trapezoid: false,
+  });
+  const [latched, setLatched] = useState<[boolean, boolean, boolean]>([false, false, false]);
 
-  const f = (x: number) => 0.35 * x * x + 0.5;
-  const exact = (0.35 / 3) * Math.pow(b, 3) + 0.5 * b;
+  const exact = INTEGRATION_MODEL.exactIntegral(b, 0);
+  const approx = INTEGRATION_MODEL.approximateIntegral(b, n, rule, 0);
+  const absError = Math.abs(approx - exact);
+  const pctError = exact > 0 ? (absError / exact) * 100 : 0;
 
-  const dx = b / n;
-  const rects: Array<{ x: number; h: number }> = [];
-  let riemann = 0;
-  for (let i = 0; i < n; i++) {
-    const sampleX = rule === 'left' ? i * dx : rule === 'right' ? (i + 1) * dx : (i + 0.5) * dx;
-    const h = f(sampleX);
-    rects.push({ x: i * dx, h });
-    riemann += h * dx;
+  const methodsExploredCount = Object.values(testedMethods).filter(Boolean).length;
+  const hitExact3 = Math.abs(b - 3) < 0.01 && Math.abs(exact - 4.65) < 0.001;
+  const hitAllMethodsAt3 = Math.abs(b - 3) < 0.01 && methodsExploredCount >= 4;
+  const hitLeftConverge = Math.abs(b - 3) < 0.01 && rule === 'left' && n >= 40;
+
+  useEffect(() => {
+    setLatched((prev) => {
+      const next: [boolean, boolean, boolean] = [
+        prev[0] || hitExact3,
+        prev[1] || hitAllMethodsAt3,
+        prev[2] || hitLeftConverge,
+      ];
+      if (next[0] !== prev[0] || next[1] !== prev[1] || next[2] !== prev[2]) return next;
+      return prev;
+    });
+  }, [hitExact3, hitAllMethodsAt3, hitLeftConverge]);
+
+  useEffect(() => {
+    if (!onDiscoveryUpdate) return;
+    onDiscoveryUpdate([
+      {
+        done: latched[0],
+        statusText: latched[0]
+          ? 'Verified: ∫₀³ (0.35x² + 0.5) dx = 4.65!'
+          : `Current b = ${b.toFixed(1)} → exact = ${exact.toFixed(2)}. Set b = 3.`,
+      },
+      {
+        done: latched[1],
+        statusText: latched[1]
+          ? 'Verified: All 4 methods (Left, Midpoint, Right, Trapezoid) compared at b = 3!'
+          : `Methods tested: ${methodsExploredCount}/4 at b = ${b.toFixed(1)}.`,
+      },
+      {
+        done: latched[2],
+        statusText: latched[2]
+          ? 'Verified: Left Sum with n ≥ 40 converges tightly toward 4.65!'
+          : `Select Left Sum at b = 3 with n ≥ 40 (current: ${rule}, n = ${n}).`,
+      },
+    ]);
+  }, [onDiscoveryUpdate, latched, b, exact, methodsExploredCount, rule, n]);
+
+  const dx = b > 0 ? b / n : 0;
+  const shapes: Array<{ x0: number; x1: number; y0: number; y1: number }> = [];
+  if (b > 0) {
+    for (let i = 0; i < n; i++) {
+      const x0 = i * dx;
+      const x1 = (i + 1) * dx;
+      if (rule === 'left') {
+        const h = INTEGRATION_MODEL.f(x0);
+        shapes.push({ x0, x1, y0: h, y1: h });
+      } else if (rule === 'right') {
+        const h = INTEGRATION_MODEL.f(x1);
+        shapes.push({ x0, x1, y0: h, y1: h });
+      } else if (rule === 'mid') {
+        const h = INTEGRATION_MODEL.f((x0 + x1) / 2);
+        shapes.push({ x0, x1, y0: h, y1: h });
+      } else {
+        shapes.push({ x0, x1, y0: INTEGRATION_MODEL.f(x0), y1: INTEGRATION_MODEL.f(x1) });
+      }
+    }
   }
 
   const toX = (x: number) => 35 + x * 72;
-  const toY = (y: number) => 220 - y * 30;
+  const toY = (y: number) => 220 - y * 28;
   const curvePts: string[] = [];
-  for (let x = 0; x <= 4.2; x += 0.1) {
-    curvePts.push(`${toX(x).toFixed(1)},${toY(f(x)).toFixed(1)}`);
+  const ftcPts: string[] = [];
+  for (let x = 0; x <= 4.1; x += 0.1) {
+    curvePts.push(`${toX(x).toFixed(1)},${toY(INTEGRATION_MODEL.f(x)).toFixed(1)}`);
+    ftcPts.push(`${toX(x).toFixed(1)},${toY(INTEGRATION_MODEL.exactIntegral(x, 0) * 0.6).toFixed(1)}`);
   }
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
-      <div className="lg:col-span-7 rounded-2xl bg-slate-950/85 border border-white/10 p-3">
-        <svg viewBox="0 0 360 250" className="w-full h-60">
+      <div className="lg:col-span-7 rounded-2xl bg-slate-950/85 border border-white/10 p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+          <span className="font-mono font-bold text-purple-300">{INTEGRATION_MODEL.formulaText}</span>
+          <span className="font-mono text-emerald-300">{INTEGRATION_MODEL.antiderivativeText}</span>
+        </div>
+        <svg viewBox="0 0 360 250" className="w-full h-60" aria-label="Integral graph for f(x) = 0.35x squared + 0.5">
           <line x1={25} y1={220} x2={345} y2={220} stroke="#475569" />
           <line x1={35} y1={15} x2={35} y2={235} stroke="#475569" />
-          {rects.map((r, i) => (
-            <rect
+          {shapes.map((s, i) => (
+            <polygon
               key={i}
-              x={toX(r.x)}
-              y={toY(r.h)}
-              width={Math.max(1, dx * 72 - 1)}
-              height={r.h * 30}
+              points={`${toX(s.x0)},${toY(0)} ${toX(s.x0)},${toY(s.y0)} ${toX(s.x1)},${toY(s.y1)} ${toX(s.x1)},${toY(0)}`}
               fill="rgba(56,189,248,0.28)"
               stroke="#38bdf8"
               strokeWidth={1}
             />
           ))}
           <polyline points={curvePts.join(' ')} fill="none" stroke="#c084fc" strokeWidth={3} />
+          <polyline points={ftcPts.join(' ')} fill="none" stroke="#34d399" strokeWidth={2} strokeDasharray="4 4" />
+          <circle cx={toX(b)} cy={toY(INTEGRATION_MODEL.f(b))} r={5} fill="#fbbf24" />
         </svg>
       </div>
 
       <div className="lg:col-span-5 space-y-3 text-xs">
-        <div className="flex gap-1.5">
-          {(['left', 'mid', 'right'] as const).map((r) => (
-            <button key={r} type="button" onClick={() => setRule(r)} className={`px-3 py-1 rounded-lg font-bold capitalize cursor-pointer ${rule === r ? 'bg-cyan-500/25 text-white border border-cyan-400/40' : 'bg-slate-800 text-slate-400'}`}>
-              {r} Sum
+        <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Integration approximation method">
+          {INTEGRATION_RULES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setRule(r);
+                setTestedMethods((prev) => ({ ...prev, [r]: true }));
+              }}
+              className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer border ${
+                rule === r
+                  ? 'bg-cyan-500/25 text-white border-cyan-400/50'
+                  : 'bg-slate-800 text-slate-300 border-white/10 hover:text-white'
+              }`}
+            >
+              {INTEGRATION_RULE_META[r].label}
             </button>
           ))}
         </div>
-        <label className="block text-cyan-300">
-          Rectangles (n): <strong>{n}</strong>
-          <input type="range" min={2} max={50} value={n} onChange={(e) => setN(Number(e.target.value))} className="numina-slider w-full mt-1" />
+
+        <p className="text-[11px] text-slate-400">{INTEGRATION_RULE_META[rule].description}</p>
+
+        <label htmlFor="int-n-slider" className="block text-cyan-300">
+          Rectangles / Slices (n): <strong>{n}</strong>
+          <input
+            id="int-n-slider"
+            type="range"
+            min={INTEGRATION_MODEL.minN}
+            max={INTEGRATION_MODEL.maxN}
+            step={1}
+            value={n}
+            aria-label="Integration Partition Count n"
+            aria-valuetext={`${n} slices`}
+            onChange={(e) => setN(Number(e.target.value))}
+            className="numina-slider w-full mt-1"
+          />
         </label>
-        <label className="block text-purple-300">
+
+        <label htmlFor="int-b-slider" className="block text-purple-300">
           Upper Bound (b): <strong>{b.toFixed(1)}</strong>
-          <input type="range" min={1} max={4} step={0.5} value={b} onChange={(e) => setB(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input
+            id="int-b-slider"
+            type="range"
+            min={INTEGRATION_MODEL.minB}
+            max={INTEGRATION_MODEL.maxB}
+            step={0.5}
+            value={b}
+            aria-label="Integration Upper Bound b"
+            aria-valuetext={`Upper bound ${b}`}
+            onChange={(e) => setB(Number(e.target.value))}
+            className="numina-slider w-full mt-1"
+          />
         </label>
-        <div className="p-3 rounded-xl bg-slate-950 border border-white/10 font-mono space-y-1">
-          <div className="text-cyan-300">Riemann Sum ({n} rects): {riemann.toFixed(3)}</div>
-          <div className="text-emerald-300 font-bold">Exact FTC Integral: {exact.toFixed(3)}</div>
-          <div className="text-amber-300">Error: {Math.abs(((riemann - exact) / exact) * 100).toFixed(2)}%</div>
+
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-3 rounded-xl bg-slate-950 border border-white/10 font-mono space-y-1"
+        >
+          <div className="text-cyan-300">
+            {INTEGRATION_RULE_META[rule].label} (n = {n}): {approx.toFixed(4)}
+          </div>
+          <div className="text-emerald-300 font-bold">
+            Exact FTC Integral ∫₀^{b} f(x) dx = {Number(exact.toFixed(4))}
+          </div>
+          <div className="text-amber-300">
+            Error: {absError.toFixed(4)} ({pctError.toFixed(2)}%)
+          </div>
         </div>
       </div>
     </div>

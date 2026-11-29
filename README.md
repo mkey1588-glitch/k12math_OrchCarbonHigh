@@ -17,7 +17,13 @@ npm install
 npm run dev
 ```
 
-## Production Build
+## Production Build & Regression Tests
 ```bash
+npm test
 npm run build
 ```
+
+## Reproducible Entry Points
+- K–1 Place Value: `/?topic=k2-counting-place-value&step=lab2d`
+- Grades 3–5 Fractions: `/?topic=g35-fractions-decimals&step=lab2d`
+- High-School Integration: `/?topic=g912-integrals-ftc&step=lab2d`

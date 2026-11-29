@@ -17,6 +17,8 @@ interface LearnLensesPanelProps {
   node: MathNode;
   cognitiveDepth: CognitiveDepth;
   isDone: boolean;
+  initialApproachKey?: MathNode['approaches'][number]['key'];
+  onChangeApproachKey?: (key: MathNode['approaches'][number]['key']) => void;
   onMarkDone: () => void;
 }
 
@@ -31,6 +33,8 @@ export const LearnLensesPanel: React.FC<LearnLensesPanelProps> = ({
   node,
   cognitiveDepth,
   isDone,
+  initialApproachKey,
+  onChangeApproachKey,
   onMarkDone,
 }) => {
   const recommendedKey =
@@ -40,7 +44,7 @@ export const LearnLensesPanel: React.FC<LearnLensesPanelProps> = ({
       ? 'real_world'
       : 'formal_bridge';
 
-  const [activeKey, setActiveKey] = useState<string>(recommendedKey);
+  const [activeKey, setActiveKey] = useState<string>(initialApproachKey ?? recommendedKey);
   const [revealTruth, setRevealTruth] = useState(false);
 
   const [sliderVals, setSliderVals] = useState<Record<string, number>>(() => {
@@ -58,8 +62,8 @@ export const LearnLensesPanel: React.FC<LearnLensesPanelProps> = ({
     });
     setSliderVals(init);
     setRevealTruth(false);
-    setActiveKey(recommendedKey);
-  }, [node.id, recommendedKey]);
+    setActiveKey(initialApproachKey ?? recommendedKey);
+  }, [node.id, recommendedKey, initialApproachKey]);
 
   const activeApproach =
     node.approaches.find((a) => a.key === activeKey) ?? node.approaches[0];
@@ -100,7 +104,7 @@ export const LearnLensesPanel: React.FC<LearnLensesPanelProps> = ({
           }`}
         >
           <CheckCircle2 className="w-4 h-4" />
-          <span>{isDone ? 'Concept Read (+25 XP Claimed)' : 'Mark Concept Mastered (+25 XP)'}</span>
+          <span>{isDone ? 'Reading Recorded (+15 XP)' : 'Record Concept Reading (+15 XP)'}</span>
         </button>
       </div>
 
@@ -117,6 +121,7 @@ export const LearnLensesPanel: React.FC<LearnLensesPanelProps> = ({
               onClick={() => {
                 soundEngine.playClick();
                 setActiveKey(app.key);
+                onChangeApproachKey?.(app.key);
               }}
               className={`p-3 rounded-2xl text-left border transition cursor-pointer relative ${
                 isSelected

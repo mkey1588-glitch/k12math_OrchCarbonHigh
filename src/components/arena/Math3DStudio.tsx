@@ -1,7 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Box, CheckCircle2, RotateCcw, Eye, Play, Pause } from 'lucide-react';
+import {
+  Box,
+  CheckCircle2,
+  RotateCcw,
+  Eye,
+  Play,
+  Pause,
+  Layers,
+  ChevronLeft,
+  ChevronRight,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { MathNode, Scene3DKind } from '../../types/curriculum';
+import { INTEGRATION_MODEL, describe3DSceneState } from '../../data/mathModels';
 import { soundEngine } from '../../audio/soundEngine';
 
 interface Math3DStudioProps {
@@ -83,6 +96,7 @@ function getSlidersForScene(kind: Scene3DKind, defaults?: Record<string, number>
 export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMarkDone }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'3d' | '2d-schematic'>('3d');
   const [autoRotate, setAutoRotate] = useState(true);
   const [wireframe, setWireframe] = useState(false);
   const [explode, setExplode] = useState(0);
@@ -100,13 +114,28 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
     defs.forEach((s) => (map[s.id] = s.defaultVal));
     setParams(map);
     setExplode(0);
+    setWebglError(null);
   }, [node.id, node.studio3d.kind, node.studio3d.defaultParams]);
 
   const camRef = useRef({ azimuth: 0.75, polar: 0.95, distance: 12 });
+  const [camHud, setCamHud] = useState({ azDeg: 43, dist: 12 });
   const autoRotRef = useRef(autoRotate);
   autoRotRef.current = autoRotate;
 
+  const sceneStateText = describe3DSceneState(node.studio3d.kind, params, explode);
+
+  const nudgeCamera = (dAz: number, dPol: number, dDist: number) => {
+    camRef.current.azimuth += dAz;
+    camRef.current.polar = Math.max(0.2, Math.min(Math.PI - 0.2, camRef.current.polar + dPol));
+    camRef.current.distance = Math.max(5, Math.min(24, camRef.current.distance + dDist));
+    setCamHud({
+      azDeg: Math.round(((camRef.current.azimuth * 180) / Math.PI) % 360),
+      dist: Number(camRef.current.distance.toFixed(1)),
+    });
+  };
+
   useEffect(() => {
+    if (viewMode !== '3d') return;
     const container = mountRef.current;
     if (!container) return;
 
@@ -114,7 +143,8 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     } catch {
-      setWebglError('WebGL unavailable in this browser context.');
+      setWebglError('WebGL unavailable — switched automatically to accessible 2D Schematic View.');
+      setViewMode('2d-schematic');
       return;
     }
 
@@ -146,7 +176,6 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
     const kind = node.studio3d.kind;
     const exp = explode / 100;
 
-    // Build 3D Geometry per Scene3DKind
     const makeMat = (color: number, opacity = 0.9) =>
       new THREE.MeshStandardMaterial({
         color,
@@ -309,16 +338,12 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
       const t = (params.t ?? 100) / 100;
       const mat4 = new THREE.Matrix4();
       if (preset === 0) {
-        // Non-uniform scale
         mat4.makeScale(1 + 0.9 * t, 1 - 0.3 * t, 1 + 0.4 * t);
       } else if (preset === 1) {
-        // Shear
         mat4.set(1, 0.9 * t, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
       } else if (preset === 2) {
-        // Rotation
         mat4.makeRotationY((Math.PI / 3) * t);
       } else {
-        // Flatten onto plane (det -> 0)
         mat4.makeScale(1, Math.max(0.04, 1 - 0.96 * t), 1);
       }
       const cube = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.6, 2.6), makeMat(0x22d3ee, 0.65));
@@ -326,16 +351,15 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
       rootGroup.add(cube);
       rootGroup.add(new THREE.AxesHelper(3.5));
     } else {
-      // calculus-3d-surface-revolution
+      // calculus-3d-surface-revolution derived from shared INTEGRATION_MODEL.f(x)
       const mode = Math.round(params.mode ?? 0);
       const slices = Math.round(params.slices ?? 14);
       const sweepRad = ((params.sweep ?? 285) * Math.PI) / 180;
       if (mode === 0) {
-        // Solid of Revolution disks for y = 0.5 + 0.25*x^2
         for (let i = 0; i < slices; i++) {
-          const x = (i / slices) * 3.0;
+          const x = ((i + 0.5) / slices) * 3.0;
           const dx = 3.0 / slices;
-          const r = 0.45 + 0.22 * x * x;
+          const r = INTEGRATION_MODEL.f(x) * 0.7;
           const disk = new THREE.Mesh(
             new THREE.CylinderGeometry(r, r, dx * 0.92, 32, 1, false, 0, sweepRad),
             makeMat(i % 2 === 0 ? 0x22d3ee : 0xa855f7, 0.85)
@@ -345,8 +369,10 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
           rootGroup.add(disk);
         }
       } else {
-        // 3D Gradient Bowl surface z = 0.15(x^2 + z^2)
-        const bowl = new THREE.Mesh(new THREE.SphereGeometry(2.6, 24, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), makeMat(0x38bdf8, 0.6));
+        const bowl = new THREE.Mesh(
+          new THREE.SphereGeometry(2.6, 24, 16, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
+          makeMat(0x38bdf8, 0.6)
+        );
         bowl.position.y = 0.8;
         rootGroup.add(bowl);
         const ball = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 16), makeMat(0xfbbf24));
@@ -355,7 +381,6 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
       }
     }
 
-    // Orbit controls
     let dragging = false;
     let lx = 0;
     let ly = 0;
@@ -425,7 +450,98 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
       window.removeEventListener('resize', onResize);
       renderer.dispose();
     };
-  }, [node.studio3d.kind, params, wireframe, explode]);
+  }, [node.studio3d.kind, params, wireframe, explode, viewMode]);
+
+  const handleViewportKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeCamera(-0.2, 0, 0); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); nudgeCamera(0.2, 0, 0); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); nudgeCamera(0, -0.15, 0); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); nudgeCamera(0, 0.15, 0); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); nudgeCamera(0, 0, -1.2); }
+    else if (e.key === '-') { e.preventDefault(); nudgeCamera(0, 0, 1.2); }
+    else if (e.key === '0') {
+      e.preventDefault();
+      camRef.current = { azimuth: 0.75, polar: 0.95, distance: 12 };
+      setExplode(0);
+      setCamHud({ azDeg: 43, dist: 12 });
+    }
+  };
+
+  // Accessible 2D Schematic fallback/equivalent path reflecting exact live params
+  const renderSchematic2D = () => {
+    const kind = node.studio3d.kind;
+    if (kind === 'base10-blocks') {
+      const val = Math.round(params.value ?? 146);
+      const h = Math.floor(val / 100);
+      const t = Math.floor((val % 100) / 10);
+      const o = val % 10;
+      return (
+        <svg viewBox="0 0 420 220" className="w-full h-72" aria-label={`2D Base-10 Schematic for ${val}`}>
+          <text x={20} y={24} fill="#c084fc" fontSize={12} fontWeight="bold">Hundreds: {h}</text>
+          {Array.from({ length: h }).map((_, i) => (
+            <rect key={`h${i}`} x={20 + i * 52} y={36} width={44} height={44} rx={4} fill="rgba(168,85,247,0.35)" stroke="#c084fc" strokeWidth={2} />
+          ))}
+          <text x={165} y={24} fill="#22d3ee" fontSize={12} fontWeight="bold">Tens: {t}</text>
+          {Array.from({ length: t }).map((_, i) => (
+            <rect key={`t${i}`} x={165 + i * 14} y={36} width={10} height={80} rx={2} fill="rgba(34,211,238,0.55)" stroke="#22d3ee" />
+          ))}
+          <text x={310} y={24} fill="#fbbf24" fontSize={12} fontWeight="bold">Ones: {o}</text>
+          {Array.from({ length: o }).map((_, i) => (
+            <rect key={`o${i}`} x={310 + (i % 3) * 20} y={36 + Math.floor(i / 3) * 20} width={14} height={14} rx={3} fill="#fbbf24" />
+          ))}
+        </svg>
+      );
+    }
+    if (kind === 'fraction-cake-3d') {
+      const den = Math.max(2, Math.round(params.den ?? 8));
+      const num = Math.min(den, Math.round(params.num ?? 3));
+      return (
+        <svg viewBox="-110 -110 220 220" className="w-full h-72" aria-label={`2D Fraction Schematic ${num}/${den}`}>
+          <circle cx={0} cy={0} r={80} fill="#0f172a" stroke="#475569" strokeWidth={2} />
+          {Array.from({ length: den }).map((_, i) => {
+            const a0 = (i / den) * Math.PI * 2 - Math.PI / 2;
+            const a1 = ((i + 1) / den) * Math.PI * 2 - Math.PI / 2;
+            const dPath = `M 0 0 L ${(Math.cos(a0) * 80).toFixed(1)} ${(Math.sin(a0) * 80).toFixed(1)} A 80 80 0 ${
+              a1 - a0 > Math.PI ? 1 : 0
+            } 1 ${(Math.cos(a1) * 80).toFixed(1)} ${(Math.sin(a1) * 80).toFixed(1)} Z`;
+            return <path key={i} d={dPath} fill={i < num ? '#22d3ee' : '#1e293b'} stroke="#020617" strokeWidth={2} />;
+          })}
+        </svg>
+      );
+    }
+    if (kind === 'calculus-3d-surface-revolution') {
+      const slices = Math.round(params.slices ?? 14);
+      const dx = 3 / slices;
+      return (
+        <svg viewBox="0 0 380 220" className="w-full h-72" aria-label="2D Solid of Revolution profile schematic">
+          <line x1={30} y1={110} x2={350} y2={110} stroke="#475569" strokeWidth={1.5} />
+          {Array.from({ length: slices }).map((_, i) => {
+            const x = (i + 0.5) * dx;
+            const r = INTEGRATION_MODEL.f(x) * 22;
+            return (
+              <rect
+                key={i}
+                x={40 + i * (280 / slices)}
+                y={110 - r}
+                width={Math.max(2, 280 / slices - 2)}
+                height={r * 2}
+                fill={i % 2 === 0 ? 'rgba(34,211,238,0.45)' : 'rgba(168,85,247,0.45)'}
+                stroke="#e2e8f0"
+                strokeWidth={0.75}
+              />
+            );
+          })}
+        </svg>
+      );
+    }
+    return (
+      <div className="p-8 text-center space-y-3">
+        <div className="text-sm font-bold text-cyan-300">{sceneStateText.headline}</div>
+        <p className="text-xs text-slate-300">{sceneStateText.details}</p>
+        <p className="text-xs font-mono text-emerald-300">{sceneStateText.mathSummary}</p>
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-4">
@@ -452,24 +568,65 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
           }`}
         >
           <CheckCircle2 className="w-4 h-4" />
-          <span>{isDone ? '3D Model Inspected (+25 XP)' : 'Mark 3D Explored (+25 XP)'}</span>
+          <span>{isDone ? '3D Exploration Recorded (+15 XP)' : 'Record 3D Exploration (+15 XP)'}</span>
         </button>
       </div>
 
+      {/* Synchronized Live Mathematical State Readout */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="rounded-2xl bg-slate-950/90 border border-emerald-400/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+      >
+        <div>
+          <span className="text-[10px] uppercase tracking-wider text-emerald-300 font-bold block">
+            Synchronized Mathematical State
+          </span>
+          <span className="text-sm font-bold text-white">{sceneStateText.headline}</span>
+          <span className="text-slate-300 ml-2">{sceneStateText.details}</span>
+        </div>
+        <div className="font-mono text-cyan-300 font-semibold">{sceneStateText.mathSummary}</div>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-8 rounded-2xl bg-slate-950/90 border border-white/10 overflow-hidden relative min-h-[380px]">
-          {webglError ? (
-            <div className="p-8 text-center text-sm text-amber-300">{webglError}</div>
+        <div
+          tabIndex={0}
+          onKeyDown={handleViewportKeyDown}
+          aria-label={`Interactive 3D viewport: ${sceneStateText.headline}. Use arrow keys to orbit, plus or minus to zoom, 0 to reset.`}
+          className="lg:col-span-8 rounded-2xl bg-slate-950/90 border border-white/10 overflow-hidden relative min-h-[360px]"
+        >
+          {viewMode === '2d-schematic' || webglError ? (
+            <div className="p-4 flex flex-col items-center justify-center min-h-[360px]">
+              {webglError && <p className="text-xs text-amber-300 mb-2">{webglError}</p>}
+              {renderSchematic2D()}
+            </div>
           ) : (
-            <div ref={mountRef} className="w-full h-[380px] sm:h-[430px]" />
+            <div ref={mountRef} className="w-full h-[360px] sm:h-[420px]" />
           )}
-          <div className="absolute bottom-3 left-3 text-[11px] text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-white/10 pointer-events-none">
-            Drag to orbit 360° • Scroll to zoom
+
+          <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
+            <div className="text-[11px] text-slate-300 bg-slate-900/85 px-2.5 py-1 rounded-lg border border-white/10">
+              {viewMode === '3d'
+                ? `Drag or Arrow keys to orbit (${camHud.azDeg}°) • Scroll / +/- to zoom (${camHud.dist})`
+                : 'Accessible 2D Schematic Projection (synchronized with sliders)'}
+            </div>
           </div>
         </div>
 
         <div className="lg:col-span-4 glass-card rounded-2xl p-4 space-y-4">
-          <div className="flex flex-wrap gap-2">
+          {/* Representation Toggle & Camera Buttons */}
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setViewMode((v) => (v === '3d' ? '2d-schematic' : '3d'));
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-indigo-500/20 text-indigo-200 border border-indigo-400/35 cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{viewMode === '3d' ? 'Switch to 2D Schematic' : 'Switch to 3D WebGL'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setAutoRotate((a) => !a)}
@@ -490,13 +647,23 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
               <Eye className="w-3.5 h-3.5" />
               <span>Wireframe</span>
             </button>
+          </div>
+
+          {/* Keyboard-friendly Camera Controls */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" aria-label="Orbit Left" onClick={() => nudgeCamera(-0.35, 0, 0)} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 cursor-pointer"><ChevronLeft className="w-3.5 h-3.5" /></button>
+            <button type="button" aria-label="Orbit Right" onClick={() => nudgeCamera(0.35, 0, 0)} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 cursor-pointer"><ChevronRight className="w-3.5 h-3.5" /></button>
+            <button type="button" aria-label="Zoom In" onClick={() => nudgeCamera(0, 0, -1.5)} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 cursor-pointer"><ZoomIn className="w-3.5 h-3.5" /></button>
+            <button type="button" aria-label="Zoom Out" onClick={() => nudgeCamera(0, 0, 1.5)} className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 cursor-pointer"><ZoomOut className="w-3.5 h-3.5" /></button>
             <button
               type="button"
+              aria-label="Reset 3D Camera"
               onClick={() => {
                 camRef.current = { azimuth: 0.75, polar: 0.95, distance: 12 };
                 setExplode(0);
+                setCamHud({ azDeg: 43, dist: 12 });
               }}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 bg-slate-900 text-slate-300 border border-white/10 hover:text-white cursor-pointer"
+              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 bg-slate-900 text-slate-300 border border-white/10 hover:text-white cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>
@@ -504,13 +671,15 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
           </div>
 
           <div className="space-y-3 pt-2 border-t border-white/10">
-            <label className="block text-xs text-amber-300">
+            <label htmlFor="studio3d-explode" className="block text-xs text-amber-300">
               Explode / Separate Parts: <strong>{explode}%</strong>
               <input
+                id="studio3d-explode"
                 type="range"
                 min={0}
                 max={100}
                 value={explode}
+                aria-label="Explode or separate 3D parts"
                 onChange={(e) => setExplode(Number(e.target.value))}
                 className="numina-slider w-full mt-1"
               />
@@ -519,17 +688,30 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
             {sliderDefs.map((def) => {
               const v = params[def.id] ?? def.defaultVal;
               return (
-                <label key={def.id} className="block text-xs text-slate-200">
+                <label key={def.id} htmlFor={`studio3d-${def.id}`} className="block text-xs text-slate-200">
                   {def.label}: <strong className="text-cyan-300 font-mono">{v}</strong>
                   <input
+                    id={`studio3d-${def.id}`}
                     type="range"
                     min={def.min}
                     max={def.max}
                     step={def.step}
                     value={v}
-                    onChange={(e) =>
-                      setParams((prev) => ({ ...prev, [def.id]: Number(e.target.value) }))
-                    }
+                    aria-label={def.label}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value);
+                      setParams((prev) => {
+                        const updated = { ...prev, [def.id]: nextVal };
+                        if (node.studio3d.kind === 'fraction-cake-3d' && def.id === 'den') {
+                          if ((updated.num ?? 1) > nextVal) updated.num = nextVal;
+                        }
+                        if (node.studio3d.kind === 'fraction-cake-3d' && def.id === 'num') {
+                          const maxD = updated.den ?? 8;
+                          if (nextVal > maxD) updated.num = maxD;
+                        }
+                        return updated;
+                      });
+                    }}
                     className="numina-slider w-full mt-1"
                   />
                 </label>

@@ -1,37 +1,71 @@
 import { useState, useEffect, useCallback } from 'react';
-import { CognitiveDepth, NodeProgress } from '../types/curriculum';
+import {
+  ArenaDimension,
+  CognitiveDepth,
+  ExplanatoryApproach,
+  NodeProgress,
+  SessionState,
+  WorldViewMode,
+} from '../types/curriculum';
+import { ALL_NODES, NODE_BY_ID } from '../data/curriculumIndex';
+import { getTopicAccess } from '../data/dependencyEdges';
 import { soundEngine } from '../audio/soundEngine';
 
-const STORAGE_KEY = 'numina_k12_save_v1';
+export const STORAGE_KEY = 'numina_k12_save_v1';
+const LEGACY_FALLBACK_KEY = 'numina_k12_save';
+export const CURRENT_SCHEMA_VERSION = 2;
+
+export const PARTICIPATION_XP = 15;
+export const QUEST_STAGE_XP = 15;
+export const QUEST_COMPLETE_XP = 20;
+export const STAR_TIER_XP = 30;
 
 export interface GameSaveState {
+  schemaVersion: number;
   xp: number;
   nodeProgress: Record<string, NodeProgress>;
+  claimedRewards: Record<string, boolean>;
   explorerMode: boolean;
   cognitiveDepth: CognitiveDepth;
   zenMode: boolean;
   audioMuted: boolean;
   hasSeenWelcome: boolean;
+  session: SessionState;
 }
 
-const DEFAULT_SAVE: GameSaveState = {
+export const DEFAULT_SESSION: SessionState = {
+  worldView: '3d-cosmos',
+  selectedNodeId: ALL_NODES[0].id,
+  activeArenaNodeId: null,
+  activeDimension: 'learn',
+  activeApproachKey: 'story_concrete',
+  challengeSubMode: 'quest',
+  questStageIdx: 0,
+};
+
+export const DEFAULT_SAVE: GameSaveState = {
+  schemaVersion: CURRENT_SCHEMA_VERSION,
   xp: 0,
   nodeProgress: {},
+  claimedRewards: {},
   explorerMode: true,
   cognitiveDepth: 'builder',
   zenMode: false,
   audioMuted: false,
   hasSeenWelcome: false,
+  session: { ...DEFAULT_SESSION },
 };
 
 export function createEmptyNodeProgress(): NodeProgress {
   return {
     stars: 0,
+    arcadeStars: 0,
     highScore: 0,
     learnDone: false,
     lab2dDone: false,
     studio3dDone: false,
     questDone: false,
+    solvedQuestIds: [],
   };
 }
 
@@ -63,24 +97,373 @@ export function getPlayerRank(xp: number): {
   };
 }
 
-function loadSaveState(): GameSaveState {
-  if (typeof window === 'undefined') return DEFAULT_SAVE;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_SAVE;
-    const parsed = JSON.parse(raw) as Partial<GameSaveState>;
-    return {
-      ...DEFAULT_SAVE,
-      ...parsed,
-      nodeProgress: parsed.nodeProgress ?? {},
-    };
-  } catch {
-    return DEFAULT_SAVE;
+function clampStars(v: unknown): 0 | 1 | 2 | 3 {
+  const num = typeof v === 'number' ? Math.round(v) : 0;
+  if (num >= 3) return 3;
+  if (num === 2) return 2;
+  if (num === 1) return 1;
+  return 0;
+}
+
+const VALID_WORLD_VIEWS: Set<WorldViewMode> = new Set(['3d-cosmos', '2d-map', 'curriculum-grid']);
+const VALID_DIMENSIONS: Set<ArenaDimension> = new Set(['learn', 'lab2d', 'studio3d', 'challenge']);
+const VALID_APPROACHES: Set<ExplanatoryApproach['key']> = new Set([
+  'story_concrete',
+  'real_world',
+  'visual_model',
+  'formal_bridge',
+]);
+
+export function migrateSaveState(rawInput: unknown): GameSaveState {
+  if (!rawInput || typeof rawInput !== 'object') {
+    return { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
   }
+
+  const parsed = rawInput as Partial<GameSaveState> & {
+    nodeProgress?: Record<string, Partial<NodeProgress>>;
+    session?: Partial<SessionState>;
+  };
+
+  const isLegacyV1 = parsed.schemaVersion !== CURRENT_SCHEMA_VERSION;
+  const migratedProgress: Record<string, NodeProgress> = {};
+  const migratedClaims: Record<string, boolean> = {
+    ...(parsed.claimedRewards ?? {}),
+  };
+
+  if (parsed.nodeProgress && typeof parsed.nodeProgress === 'object') {
+    for (const [nodeId, rawProg] of Object.entries(parsed.nodeProgress)) {
+      const node = NODE_BY_ID[nodeId];
+      if (!node || !rawProg || typeof rawProg !== 'object') continue;
+
+      const learnDone = Boolean(rawProg.learnDone);
+      const lab2dDone = Boolean(rawProg.lab2dDone);
+      const studio3dDone = Boolean(rawProg.studio3dDone);
+      const questDone = Boolean(rawProg.questDone);
+      const highScore = typeof rawProg.highScore === 'number' && rawProg.highScore > 0 ? rawProg.highScore : 0;
+      const rawStars = clampStars(rawProg.stars);
+
+      const participationCount = [learnDone, lab2dDone, studio3dDone].filter(Boolean).length;
+      const wasV1AutoStarOnly =
+        isLegacyV1 && rawStars === 1 && !questDone && highScore === 0 && participationCount >= 3;
+
+      const arcadeStars: 0 | 1 | 2 | 3 = isLegacyV1
+        ? wasV1AutoStarOnly
+          ? 0
+          : rawStars
+        : clampStars(rawProg.arcadeStars);
+
+      const stars = Math.max(questDone ? 1 : 0, arcadeStars) as 0 | 1 | 2 | 3;
+
+      const validQuestSet = new Set(node.tactileQuests.map((q) => q.id));
+      let solvedQuestIds = Array.isArray(rawProg.solvedQuestIds)
+        ? rawProg.solvedQuestIds.filter((id) => typeof id === 'string' && validQuestSet.has(id))
+        : [];
+      if (questDone && solvedQuestIds.length === 0) {
+        solvedQuestIds = node.tactileQuests.map((q) => q.id);
+      }
+
+      migratedProgress[nodeId] = {
+        stars,
+        arcadeStars,
+        highScore,
+        learnDone,
+        lab2dDone,
+        studio3dDone,
+        questDone,
+        solvedQuestIds,
+      };
+
+      // Backfill claimedRewards so already-earned rewards cannot be double-claimed
+      if (learnDone) migratedClaims[`${nodeId}:learnDone`] = true;
+      if (lab2dDone) migratedClaims[`${nodeId}:lab2dDone`] = true;
+      if (studio3dDone) migratedClaims[`${nodeId}:studio3dDone`] = true;
+      if (questDone) migratedClaims[`${nodeId}:quest:complete`] = true;
+      for (const qId of solvedQuestIds) {
+        migratedClaims[`${nodeId}:quest:${qId}`] = true;
+      }
+      for (let s = 1; s <= stars; s++) {
+        migratedClaims[`${nodeId}:star:${s}`] = true;
+      }
+    }
+  }
+
+  const explorerMode = typeof parsed.explorerMode === 'boolean' ? parsed.explorerMode : true;
+  const rawSession: Partial<SessionState> = parsed.session ?? {};
+  const worldView = VALID_WORLD_VIEWS.has(rawSession.worldView as WorldViewMode)
+    ? (rawSession.worldView as WorldViewMode)
+    : DEFAULT_SESSION.worldView;
+  const selectedNodeId =
+    typeof rawSession.selectedNodeId === 'string' && NODE_BY_ID[rawSession.selectedNodeId]
+      ? rawSession.selectedNodeId
+      : DEFAULT_SESSION.selectedNodeId;
+  let activeArenaNodeId =
+    typeof rawSession.activeArenaNodeId === 'string' && NODE_BY_ID[rawSession.activeArenaNodeId]
+      ? rawSession.activeArenaNodeId
+      : null;
+
+  if (activeArenaNodeId) {
+    const access = getTopicAccess(activeArenaNodeId, migratedProgress, explorerMode, NODE_BY_ID);
+    if (!access.unlocked) {
+      activeArenaNodeId = null;
+    }
+  }
+
+  const activeDimension = VALID_DIMENSIONS.has(rawSession.activeDimension as ArenaDimension)
+    ? (rawSession.activeDimension as ArenaDimension)
+    : DEFAULT_SESSION.activeDimension;
+  const activeApproachKey = VALID_APPROACHES.has(
+    rawSession.activeApproachKey as ExplanatoryApproach['key']
+  )
+    ? (rawSession.activeApproachKey as ExplanatoryApproach['key'])
+    : DEFAULT_SESSION.activeApproachKey;
+
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    xp: typeof parsed.xp === 'number' && parsed.xp >= 0 ? Math.round(parsed.xp) : 0,
+    nodeProgress: migratedProgress,
+    claimedRewards: migratedClaims,
+    explorerMode,
+    cognitiveDepth:
+      parsed.cognitiveDepth === 'sprout' ||
+      parsed.cognitiveDepth === 'builder' ||
+      parsed.cognitiveDepth === 'architect'
+        ? parsed.cognitiveDepth
+        : 'builder',
+    zenMode: Boolean(parsed.zenMode),
+    audioMuted: Boolean(parsed.audioMuted),
+    hasSeenWelcome: Boolean(parsed.hasSeenWelcome),
+    session: {
+      worldView,
+      selectedNodeId,
+      activeArenaNodeId,
+      activeDimension,
+      activeApproachKey,
+      challengeSubMode: rawSession.challengeSubMode === 'arcade' ? 'arcade' : 'quest',
+      questStageIdx:
+        typeof rawSession.questStageIdx === 'number' && rawSession.questStageIdx >= 0
+          ? Math.min(2, Math.round(rawSession.questStageIdx))
+          : 0,
+    },
+  };
+}
+
+export function recordParticipationPure(
+  prev: GameSaveState,
+  nodeId: string,
+  dim: 'learnDone' | 'lab2dDone' | 'studio3dDone'
+): { state: GameSaveState; xpAwarded: number } {
+  if (!NODE_BY_ID[nodeId]) return { state: prev, xpAwarded: 0 };
+  const existing = prev.nodeProgress[nodeId] ?? createEmptyNodeProgress();
+  const rewardKey = `${nodeId}:${dim}`;
+  const alreadyClaimed = Boolean(prev.claimedRewards[rewardKey]);
+  const xpAwarded = alreadyClaimed ? 0 : PARTICIPATION_XP;
+
+  if (existing[dim] && alreadyClaimed) {
+    return { state: prev, xpAwarded: 0 };
+  }
+
+  // Participation NEVER grants mastery stars or unlocks downstream Campaign topics.
+  const updated: NodeProgress = {
+    ...existing,
+    [dim]: true,
+  };
+
+  return {
+    state: {
+      ...prev,
+      xp: prev.xp + xpAwarded,
+      claimedRewards: alreadyClaimed
+        ? prev.claimedRewards
+        : { ...prev.claimedRewards, [rewardKey]: true },
+      nodeProgress: {
+        ...prev.nodeProgress,
+        [nodeId]: updated,
+      },
+    },
+    xpAwarded,
+  };
+}
+
+export function recordQuestStagePure(
+  prev: GameSaveState,
+  nodeId: string,
+  stageId: string,
+  totalStages: number
+): { state: GameSaveState; xpAwarded: number; completedAllQuests: boolean } {
+  if (!NODE_BY_ID[nodeId]) return { state: prev, xpAwarded: 0, completedAllQuests: false };
+  const existing = prev.nodeProgress[nodeId] ?? createEmptyNodeProgress();
+  const nextSolved = existing.solvedQuestIds.includes(stageId)
+    ? existing.solvedQuestIds
+    : [...existing.solvedQuestIds, stageId];
+
+  let xpAwarded = 0;
+  const nextClaims = { ...prev.claimedRewards };
+
+  const stageKey = `${nodeId}:quest:${stageId}`;
+  if (!nextClaims[stageKey]) {
+    nextClaims[stageKey] = true;
+    xpAwarded += QUEST_STAGE_XP;
+  }
+
+  const allSolved = nextSolved.length >= totalStages;
+  let nextStars = existing.stars;
+  const nextQuestDone = existing.questDone || allSolved;
+
+  if (allSolved) {
+    nextStars = Math.max(existing.stars, 1) as 0 | 1 | 2 | 3;
+    const completeKey = `${nodeId}:quest:complete`;
+    if (!nextClaims[completeKey]) {
+      nextClaims[completeKey] = true;
+      xpAwarded += QUEST_COMPLETE_XP;
+    }
+    const star1Key = `${nodeId}:star:1`;
+    if (!nextClaims[star1Key]) {
+      nextClaims[star1Key] = true;
+      xpAwarded += STAR_TIER_XP;
+    }
+  }
+
+  return {
+    state: {
+      ...prev,
+      xp: prev.xp + xpAwarded,
+      claimedRewards: nextClaims,
+      nodeProgress: {
+        ...prev.nodeProgress,
+        [nodeId]: {
+          ...existing,
+          questDone: nextQuestDone,
+          solvedQuestIds: nextSolved,
+          stars: nextStars,
+        },
+      },
+    },
+    xpAwarded,
+    completedAllQuests: allSolved && !existing.questDone,
+  };
+}
+
+export function recordArcadePure(
+  prev: GameSaveState,
+  nodeId: string,
+  score: number,
+  earnedStars: 0 | 1 | 2 | 3
+): { state: GameSaveState; xpAwarded: number } {
+  if (!NODE_BY_ID[nodeId]) return { state: prev, xpAwarded: 0 };
+  const existing = prev.nodeProgress[nodeId] ?? createEmptyNodeProgress();
+  const nextArcadeStars = Math.max(existing.arcadeStars, earnedStars) as 0 | 1 | 2 | 3;
+  const nextStars = Math.max(existing.questDone ? 1 : 0, nextArcadeStars) as 0 | 1 | 2 | 3;
+  const nextHighScore = Math.max(existing.highScore, score);
+
+  let xpAwarded = 0;
+  const nextClaims = { ...prev.claimedRewards };
+  for (let s = 1; s <= nextStars; s++) {
+    const starKey = `${nodeId}:star:${s}`;
+    if (!nextClaims[starKey]) {
+      nextClaims[starKey] = true;
+      xpAwarded += STAR_TIER_XP;
+    }
+  }
+
+  return {
+    state: {
+      ...prev,
+      xp: prev.xp + xpAwarded,
+      claimedRewards: nextClaims,
+      nodeProgress: {
+        ...prev.nodeProgress,
+        [nodeId]: {
+          ...existing,
+          stars: nextStars,
+          arcadeStars: nextArcadeStars,
+          highScore: nextHighScore,
+        },
+      },
+    },
+    xpAwarded,
+  };
+}
+
+function loadInitialState(): GameSaveState {
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
+  }
+
+  let base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
+  try {
+    const raw =
+      window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
+    if (raw) {
+      base = migrateSaveState(JSON.parse(raw));
+    }
+  } catch {
+    base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
+  }
+
+  // Apply URL query overrides (?topic=...&step=...&view=...&mode=free|campaign)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const modeParam = params.get('mode');
+    if (modeParam === 'free') base = { ...base, explorerMode: true };
+    else if (modeParam === 'campaign') base = { ...base, explorerMode: false };
+
+    const viewParam = params.get('view') as WorldViewMode | null;
+    if (viewParam && VALID_WORLD_VIEWS.has(viewParam)) {
+      base = { ...base, session: { ...base.session, worldView: viewParam } };
+    }
+
+    const topicParam = params.get('topic');
+    const stepParam = params.get('step') as ArenaDimension | null;
+    const stageParam = params.get('stage');
+
+    if (topicParam && NODE_BY_ID[topicParam]) {
+      const access = getTopicAccess(topicParam, base.nodeProgress, base.explorerMode, NODE_BY_ID);
+      const validStep =
+        stepParam && VALID_DIMENSIONS.has(stepParam) ? stepParam : base.session.activeDimension;
+      const validStage =
+        stageParam !== null && !Number.isNaN(Number(stageParam))
+          ? Math.max(0, Math.min(2, Number(stageParam)))
+          : base.session.questStageIdx;
+
+      base = {
+        ...base,
+        hasSeenWelcome: true,
+        session: {
+          ...base.session,
+          selectedNodeId: topicParam,
+          activeArenaNodeId: access.unlocked ? topicParam : null,
+          activeDimension: validStep,
+          questStageIdx: validStage,
+        },
+      };
+    } else if (base.session.activeArenaNodeId) {
+      // Re-verify saved session arena topic against unified access check
+      const access = getTopicAccess(
+        base.session.activeArenaNodeId,
+        base.nodeProgress,
+        base.explorerMode,
+        NODE_BY_ID
+      );
+      if (!access.unlocked) {
+        base = {
+          ...base,
+          session: {
+            ...base.session,
+            selectedNodeId: base.session.activeArenaNodeId,
+            activeArenaNodeId: null,
+          },
+        };
+      }
+    }
+  } catch {
+    // ignore malformed URL params
+  }
+
+  return base;
 }
 
 export function useGameStore() {
-  const [state, setState] = useState<GameSaveState>(() => loadSaveState());
+  const [state, setState] = useState<GameSaveState>(() => loadInitialState());
 
   useEffect(() => {
     soundEngine.setMuted(state.audioMuted);
@@ -98,60 +481,74 @@ export function useGameStore() {
     [state.nodeProgress]
   );
 
-  const markDimensionDone = useCallback(
-    (nodeId: string, dim: 'learnDone' | 'lab2dDone' | 'studio3dDone' | 'questDone', xpGain = 25) => {
+  const markParticipationDone = useCallback(
+    (nodeId: string, dim: 'learnDone' | 'lab2dDone' | 'studio3dDone'): number => {
+      let gained = 0;
       setState((prev) => {
-        const existing = prev.nodeProgress[nodeId] ?? createEmptyNodeProgress();
-        if (existing[dim]) return prev;
-        const updated: NodeProgress = { ...existing, [dim]: true };
-        // Auto-grant at least 1 star if quest + learn or 3 dims are completed
-        const completedDims = [
-          updated.learnDone,
-          updated.lab2dDone,
-          updated.studio3dDone,
-          updated.questDone,
-        ].filter(Boolean).length;
-        if (completedDims >= 3 && updated.stars < 1) {
-          updated.stars = 1;
-        }
-        return {
-          ...prev,
-          xp: prev.xp + xpGain,
-          nodeProgress: {
-            ...prev.nodeProgress,
-            [nodeId]: updated,
-          },
-        };
+        const res = recordParticipationPure(prev, nodeId, dim);
+        gained = res.xpAwarded;
+        return res.state;
       });
+      return gained;
+    },
+    []
+  );
+
+  const recordQuestStageSolved = useCallback(
+    (nodeId: string, stageId: string, totalStages: number): { xpAwarded: number; completedAllQuests: boolean } => {
+      let info = { xpAwarded: 0, completedAllQuests: false };
+      setState((prev) => {
+        const res = recordQuestStagePure(prev, nodeId, stageId, totalStages);
+        info = { xpAwarded: res.xpAwarded, completedAllQuests: res.completedAllQuests };
+        return res.state;
+      });
+      return info;
     },
     []
   );
 
   const recordArcadeResult = useCallback(
-    (nodeId: string, score: number, earnedStars: 0 | 1 | 2 | 3, xpGain: number) => {
+    (nodeId: string, score: number, earnedStars: 0 | 1 | 2 | 3): number => {
+      let gained = 0;
       setState((prev) => {
-        const existing = prev.nodeProgress[nodeId] ?? createEmptyNodeProgress();
-        const bestStars = Math.max(existing.stars, earnedStars) as 0 | 1 | 2 | 3;
-        const bestScore = Math.max(existing.highScore, score);
-        return {
-          ...prev,
-          xp: prev.xp + xpGain,
-          nodeProgress: {
-            ...prev.nodeProgress,
-            [nodeId]: {
-              ...existing,
-              stars: bestStars,
-              highScore: bestScore,
-            },
-          },
-        };
+        const res = recordArcadePure(prev, nodeId, score, earnedStars);
+        gained = res.xpAwarded;
+        return res.state;
       });
+      return gained;
     },
     []
   );
 
+  const updateSession = useCallback((patch: Partial<SessionState>) => {
+    setState((prev) => ({
+      ...prev,
+      session: {
+        ...prev.session,
+        ...patch,
+      },
+    }));
+  }, []);
+
   const toggleExplorerMode = useCallback(() => {
-    setState((prev) => ({ ...prev, explorerMode: !prev.explorerMode }));
+    setState((prev) => {
+      const nextExplorer = !prev.explorerMode;
+      let nextArena = prev.session.activeArenaNodeId;
+      if (!nextExplorer && nextArena) {
+        const access = getTopicAccess(nextArena, prev.nodeProgress, false, NODE_BY_ID);
+        if (!access.unlocked) {
+          nextArena = null;
+        }
+      }
+      return {
+        ...prev,
+        explorerMode: nextExplorer,
+        session: {
+          ...prev.session,
+          activeArenaNodeId: nextArena,
+        },
+      };
+    });
   }, []);
 
   const setCognitiveDepth = useCallback((depth: CognitiveDepth) => {
@@ -171,7 +568,11 @@ export function useGameStore() {
   }, []);
 
   const resetProgress = useCallback(() => {
-    setState({ ...DEFAULT_SAVE, hasSeenWelcome: true });
+    setState({
+      ...DEFAULT_SAVE,
+      hasSeenWelcome: true,
+      session: { ...DEFAULT_SESSION },
+    });
   }, []);
 
   const totalStars = Object.values(state.nodeProgress).reduce((acc, p) => acc + p.stars, 0);
@@ -182,8 +583,10 @@ export function useGameStore() {
     totalStars,
     completedNodesCount,
     getNodeProgress,
-    markDimensionDone,
+    markParticipationDone,
+    recordQuestStageSolved,
     recordArcadeResult,
+    updateSession,
     toggleExplorerMode,
     setCognitiveDepth,
     toggleZenMode,

@@ -1,19 +1,43 @@
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const tmpOut = path.resolve('/Users/paulrock/Antigravity/K12mathGame/.verify-bundle.mjs');
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, '..');
+const tmpOut = path.join(os.tmpdir(), `numina-verify-${process.pid}.mjs`);
 
 await build({
   stdin: {
     contents: `
       export { ALL_NODES, NODE_BY_ID } from './src/data/curriculumIndex.ts';
-      export { DEPENDENCY_EDGES, validateDAG, getAncestors, getDescendants } from './src/data/dependencyEdges.ts';
+      export {
+        DEPENDENCY_EDGES,
+        validateDAG,
+        getAncestors,
+        getDescendants,
+        getTopicAccess,
+        hasMathematicalEvidence,
+      } from './src/data/dependencyEdges.ts';
       export { evaluateScenarioWidget, evaluateTactileQuest } from './src/data/scenarioEvaluators.ts';
       export { generateChallengeQuestion } from './src/challenges/questionGenerators.ts';
+      export {
+        INTEGRATION_MODEL,
+        INTEGRATION_RULES,
+        FRACTION_LAB_MODEL,
+        describe3DSceneState,
+      } from './src/data/mathModels.ts';
+      export {
+        DEFAULT_SAVE,
+        migrateSaveState,
+        recordParticipationPure,
+        recordQuestStagePure,
+        recordArcadePure,
+      } from './src/state/useGameStore.ts';
     `,
-    resolveDir: '/Users/paulrock/Antigravity/K12mathGame',
+    resolveDir: repoRoot,
     loader: 'ts',
   },
   bundle: true,
@@ -31,76 +55,229 @@ try {
     validateDAG,
     getAncestors,
     getDescendants,
+    getTopicAccess,
+    hasMathematicalEvidence,
     evaluateScenarioWidget,
     evaluateTactileQuest,
     generateChallengeQuestion,
+    INTEGRATION_MODEL,
+    INTEGRATION_RULES,
+    FRACTION_LAB_MODEL,
+    describe3DSceneState,
+    DEFAULT_SAVE,
+    migrateSaveState,
+    recordParticipationPure,
+    recordQuestStagePure,
+    recordArcadePure,
   } = mod;
 
   const errors = [];
+  const assert = (cond, msg) => {
+    if (!cond) errors.push(msg);
+  };
 
-  if (ALL_NODES.length !== 24) {
-    errors.push(`Expected 24 nodes, got ${ALL_NODES.length}`);
-  }
-
+  // 1. Curriculum & DAG Structure
+  assert(ALL_NODES.length === 24, `Expected 24 nodes, got ${ALL_NODES.length}`);
   const validIds = new Set(ALL_NODES.map((n) => n.id));
-  if (validIds.size !== 24) {
-    errors.push(`Duplicate node IDs detected! Unique count = ${validIds.size}`);
-  }
+  assert(validIds.size === 24, `Duplicate node IDs detected: ${validIds.size}`);
 
   const realms = new Set(ALL_NODES.map((n) => n.realmId));
   const strands = new Set(ALL_NODES.map((n) => n.strand));
-  if (realms.size !== 4) errors.push(`Expected 4 realms, got ${realms.size}`);
-  if (strands.size !== 5) errors.push(`Expected 5 strands, got ${strands.size}`);
+  assert(realms.size === 4, `Expected 4 realms, got ${realms.size}`);
+  assert(strands.size === 5, `Expected 5 strands, got ${strands.size}`);
 
   const dagCheck = validateDAG(validIds);
-  if (!dagCheck.valid) {
-    errors.push(...dagCheck.errors);
-  }
+  if (!dagCheck.valid) errors.push(...dagCheck.errors);
 
   for (const node of ALL_NODES) {
-    if (!node.approaches || node.approaches.length !== 4) {
-      errors.push(`${node.id}: expected 4 explanatory approaches, got ${node.approaches?.length}`);
-    }
-    if (!node.tactileQuests || node.tactileQuests.length !== 3) {
-      errors.push(`${node.id}: expected 3 tactile quests, got ${node.tactileQuests?.length}`);
-    }
+    assert(node.approaches?.length === 4, `${node.id}: expected 4 approaches`);
+    assert(node.tactileQuests?.length === 3, `${node.id}: expected 3 tactile quests`);
 
-    // Verify scenarioWidget evaluator works
     const sliderDefaults = {};
     for (const s of node.scenarioWidget.sliders) sliderDefaults[s.id] = s.defaultValue;
     const scRes = evaluateScenarioWidget(node.scenarioWidget.computeKey, sliderDefaults);
-    if (!scRes || scRes.primaryResult === 'Ready') {
-      errors.push(`${node.id}: scenarioWidget key "${node.scenarioWidget.computeKey}" returned fallback`);
-    }
+    assert(scRes && scRes.primaryResult !== 'Ready', `${node.id}: invalid scenarioWidget`);
 
-    // Verify tactile quest evaluators work
     for (const q of node.tactileQuests) {
       const qInit = {};
       for (const c of q.controls) qInit[c.id] = c.initial;
       const val = evaluateTactileQuest(q.evaluatorKey, qInit);
-      if (typeof val !== 'number' || Number.isNaN(val)) {
-        errors.push(`${node.id}/${q.id}: invalid tactile quest output ${val}`);
-      }
+      assert(typeof val === 'number' && !Number.isNaN(val), `${node.id}/${q.id}: invalid quest output`);
     }
 
-    // Verify question generators across tiers 1, 2, 3
     for (const t of [1, 2, 3]) {
       const q = generateChallengeQuestion(node.id, t);
-      if (!q || !q.prompt || q.choices.length !== 4 || q.correctIndex < 0 || q.correctIndex > 3) {
-        errors.push(`${node.id} tier ${t}: invalid generated question`);
-      }
+      assert(
+        q && q.prompt && q.choices.length === 4 && q.correctIndex >= 0 && q.correctIndex <= 3,
+        `${node.id} tier ${t}: invalid generated question`
+      );
     }
+
+    const desc = describe3DSceneState(node.studio3d.kind, node.studio3d.defaultParams ?? {}, 0);
+    assert(desc && desc.headline && desc.mathSummary, `${node.id}: missing 3D state description`);
   }
 
-  // Verify K-12 lineage reaches Integrals & FTC
   const ftcAncestors = getAncestors('g912-integrals-ftc');
   const pvDescendants = getDescendants('k2-counting-place-value');
-  if (!ftcAncestors.includes('k2-counting-place-value')) {
-    errors.push('Expected k2-counting-place-value to be an ancestor of g912-integrals-ftc');
+  assert(ftcAncestors.includes('k2-counting-place-value'), 'Missing K-2 -> G12 ancestry');
+  assert(pvDescendants.includes('g912-integrals-ftc'), 'Missing K-2 -> G12 descendants');
+
+  // 2. Shared Integration Model Consistency
+  assert(
+    INTEGRATION_MODEL.formulaText === 'f(x) = 0.35x² + 0.5',
+    `Unexpected formulaText: ${INTEGRATION_MODEL.formulaText}`
+  );
+  assert(
+    INTEGRATION_MODEL.exactIntegral(3, 0) === 4.65,
+    `Expected exactIntegral(3,0) === 4.65, got ${INTEGRATION_MODEL.exactIntegral(3, 0)}`
+  );
+  assert(
+    INTEGRATION_MODEL.exactIntegral(6, 0) === 28.2,
+    `Expected exactIntegral(6,0) === 28.2, got ${INTEGRATION_MODEL.exactIntegral(6, 0)}`
+  );
+  assert(
+    INTEGRATION_RULES.join(',') === 'left,mid,right,trapezoid',
+    `Unexpected rules: ${INTEGRATION_RULES.join(',')}`
+  );
+  const left6 = INTEGRATION_MODEL.approximateIntegral(3, 6, 'left', 0);
+  const mid6 = INTEGRATION_MODEL.approximateIntegral(3, 6, 'mid', 0);
+  const trap6 = INTEGRATION_MODEL.approximateIntegral(3, 6, 'trapezoid', 0);
+  const right6 = INTEGRATION_MODEL.approximateIntegral(3, 6, 'right', 0);
+  assert(
+    left6 < mid6 && mid6 < 4.65 && 4.65 < trap6 && trap6 < right6,
+    `Expected Left(${left6}) < Mid(${mid6}) < 4.65 < Trap(${trap6}) < Right(${right6})`
+  );
+  const left36 = INTEGRATION_MODEL.approximateIntegral(3, 36, 'left', 0);
+  assert(Math.abs(4.65 - left36) < 0.15, `Expected Left Sum at n=36 within 0.15 of 4.65, got ${left36}`);
+  const intNode = NODE_BY_ID['g912-integrals-ftc'];
+  assert(
+    intNode.lab2d.instructions.includes('0.35x² + 0.5') &&
+      intNode.lab2d.instructions.includes('Trapezoid') &&
+      intNode.lab2d.discoveryPrompts.some((p) => p.includes('4.65')),
+    'g912-integrals-ftc lab2d text mismatch with shared model'
+  );
+
+  // 3. Fraction Equivalence & Decimal-Fraction Discovery Validation
+  assert(
+    JSON.stringify(
+      FRACTION_LAB_MODEL.checkDiscovery({ n1: 1, d1: 2, n2: 1, d2: 3, tenths: 2, hundredths: 25 })
+    ) === '[false,false,false]',
+    'Initial fraction state should have 0/3 discovery items verified'
+  );
+  assert(
+    FRACTION_LAB_MODEL.checkDiscovery({ n1: 1, d1: 2, n2: 2, d2: 4, tenths: 2, hundredths: 25 })[0] === true,
+    '1/2 = 2/4 should verify discovery item 0'
+  );
+  const sumEval = FRACTION_LAB_MODEL.evaluate(1, 3, 1, 4, 4, 35);
+  assert(sumEval.sumNum === 7 && sumEval.lcm === 12, '1/3 + 1/4 must evaluate to 7/12');
+  assert(sumEval.decimalComparisonSymbol === '>', '4/10 (0.40) must be > 35/100 (0.35)');
+  assert(
+    FRACTION_LAB_MODEL.checkDiscovery({ n1: 1, d1: 3, n2: 1, d2: 4, tenths: 4, hundredths: 35 })[1] === true &&
+      FRACTION_LAB_MODEL.checkDiscovery({ n1: 1, d1: 3, n2: 1, d2: 4, tenths: 4, hundredths: 35 })[2] === true,
+    '1/3 + 1/4 and 4/10 vs 35/100 must verify discovery items 1 and 2'
+  );
+
+  // 4. Participation vs. Mastery, Idempotency & Campaign Access
+  let sim = migrateSaveState({ ...DEFAULT_SAVE, explorerMode: false });
+  sim = recordParticipationPure(sim, 'k2-counting-place-value', 'learnDone').state;
+  sim = recordParticipationPure(sim, 'k2-counting-place-value', 'lab2dDone').state;
+  const p3 = recordParticipationPure(sim, 'k2-counting-place-value', 'studio3dDone');
+  sim = p3.state;
+  const repeatPart = recordParticipationPure(sim, 'k2-counting-place-value', 'studio3dDone');
+  assert(repeatPart.xpAwarded === 0, `Repeated participation awarded ${repeatPart.xpAwarded} XP (expected 0)`);
+  assert(
+    sim.nodeProgress['k2-counting-place-value'].stars === 0,
+    'Participation-only must NOT award mastery stars'
+  );
+  assert(
+    !hasMathematicalEvidence(sim.nodeProgress['k2-counting-place-value']),
+    'Participation-only must NOT satisfy mathematical evidence'
+  );
+  const addAccessBefore = getTopicAccess('k2-addition-subtraction', sim.nodeProgress, false, NODE_BY_ID);
+  assert(
+    !addAccessBefore.unlocked && addAccessBefore.nextActionablePrereqId === 'k2-counting-place-value',
+    'Campaign mode must keep k2-addition-subtraction locked and point to k2-counting-place-value'
+  );
+
+  // Deep node in Campaign mode should point to actionable root ancestor
+  const intAccessLocked = getTopicAccess('g912-integrals-ftc', sim.nodeProgress, false, NODE_BY_ID);
+  assert(!intAccessLocked.unlocked && intAccessLocked.nextActionablePrereqId !== null, 'Deep node must resolve actionable prereq');
+  assert(
+    getTopicAccess(intAccessLocked.nextActionablePrereqId, sim.nodeProgress, false, NODE_BY_ID).unlocked === true,
+    'nextActionablePrereqId itself must be unlocked!'
+  );
+
+  // Solve all 3 tactile quests on k2-counting-place-value -> awards 1 star & unlocks k2-addition-subtraction
+  const pvQuests = NODE_BY_ID['k2-counting-place-value'].tactileQuests;
+  for (const q of pvQuests) {
+    sim = recordQuestStagePure(sim, 'k2-counting-place-value', q.id, pvQuests.length).state;
   }
-  if (!pvDescendants.includes('g912-integrals-ftc')) {
-    errors.push('Expected g912-integrals-ftc to be a descendant of k2-counting-place-value');
+  const repeatQuest = recordQuestStagePure(sim, 'k2-counting-place-value', pvQuests[0].id, pvQuests.length);
+  assert(repeatQuest.xpAwarded === 0, `Repeated quest stage awarded ${repeatQuest.xpAwarded} XP (expected 0)`);
+  assert(sim.nodeProgress['k2-counting-place-value'].stars === 1, 'Completing 3 quests must grant 1 star');
+  const addAccessAfter = getTopicAccess('k2-addition-subtraction', sim.nodeProgress, false, NODE_BY_ID);
+  assert(addAccessAfter.unlocked, 'Mastering k2-counting-place-value must unlock k2-addition-subtraction');
+
+  // Arcade idempotent star rewards
+  const arc1 = recordArcadePure(sim, 'k2-counting-place-value', 420, 2);
+  sim = arc1.state;
+  const arcReplay = recordArcadePure(sim, 'k2-counting-place-value', 450, 2);
+  assert(arcReplay.xpAwarded === 0, `Replaying same star tier awarded ${arcReplay.xpAwarded} XP (expected 0)`);
+  assert(sim.nodeProgress['k2-counting-place-value'].stars === 2, 'Arcade 2 stars must persist');
+
+  // Free Explore unlocks all 24 topics
+  for (const n of ALL_NODES) {
+    assert(getTopicAccess(n.id, {}, true, NODE_BY_ID).unlocked === true, `Free Explore failed on ${n.id}`);
   }
+
+  // 5. Legacy v1 Save Migration
+  const legacyV1Participation = migrateSaveState({
+    xp: 75,
+    explorerMode: false,
+    nodeProgress: {
+      'k2-counting-place-value': {
+        stars: 1,
+        highScore: 0,
+        learnDone: true,
+        lab2dDone: true,
+        studio3dDone: true,
+        questDone: false,
+      },
+    },
+  });
+  assert(
+    legacyV1Participation.nodeProgress['k2-counting-place-value'].stars === 0,
+    'Legacy v1 participation-only auto-star must be stripped during migration'
+  );
+  assert(
+    !getTopicAccess('k2-addition-subtraction', legacyV1Participation.nodeProgress, false, NODE_BY_ID).unlocked,
+    'Migrated participation-only save must keep downstream Campaign node locked'
+  );
+
+  const legacyV1Earned = migrateSaveState({
+    xp: 220,
+    explorerMode: false,
+    nodeProgress: {
+      'k2-counting-place-value': {
+        stars: 2,
+        highScore: 540,
+        learnDone: true,
+        lab2dDone: true,
+        studio3dDone: true,
+        questDone: true,
+      },
+    },
+    session: {
+      activeArenaNodeId: 'k2-addition-subtraction',
+      activeDimension: 'lab2d',
+    },
+  });
+  assert(
+    legacyV1Earned.nodeProgress['k2-counting-place-value'].stars === 2 &&
+      legacyV1Earned.session.activeArenaNodeId === 'k2-addition-subtraction' &&
+      legacyV1Earned.session.activeDimension === 'lab2d',
+    'Legacy earned mastery & unlocked session restoration failed'
+  );
 
   console.log(
     JSON.stringify(
@@ -110,6 +287,7 @@ try {
         prereqEdges: DEPENDENCY_EDGES.filter((e) => e.kind === 'prerequisite').length,
         crossBridges: DEPENDENCY_EDGES.filter((e) => e.kind === 'cross_bridge').length,
         dagValid: dagCheck.valid,
+        exactIntegral0to3: INTEGRATION_MODEL.exactIntegral(3, 0),
         ftcAncestorsCount: ftcAncestors.length,
         pvDescendantsCount: pvDescendants.length,
         errors,

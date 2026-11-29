@@ -1,0 +1,348 @@
+import { Scene3DKind } from '../types/curriculum';
+
+export const INTEGRATION_RULES = ['left', 'mid', 'right', 'trapezoid'] as const;
+export type IntegrationRule = (typeof INTEGRATION_RULES)[number];
+
+export const INTEGRATION_RULE_META: Record<
+  IntegrationRule,
+  { label: string; shortLabel: string; description: string }
+> = {
+  left: {
+    label: 'Left Sum',
+    shortLabel: 'Left',
+    description: 'Samples f(x) at the left endpoint of each subinterval (underestimates when f is increasing).',
+  },
+  mid: {
+    label: 'Midpoint Sum',
+    shortLabel: 'Midpoint',
+    description: 'Samples f(x) at the midpoint of each subinterval, balancing left and right curvature.',
+  },
+  right: {
+    label: 'Right Sum',
+    shortLabel: 'Right',
+    description: 'Samples f(x) at the right endpoint of each subinterval (overestimates when f is increasing).',
+  },
+  trapezoid: {
+    label: 'Trapezoid Rule',
+    shortLabel: 'Trapezoid',
+    description: 'Connects left and right endpoints with straight segments: (f(xᵢ) + f(xᵢ₊₁)) / 2 × Δx.',
+  },
+};
+
+export const INTEGRATION_MODEL = {
+  quadCoeff: 0.35,
+  constTerm: 0.5,
+  defaultLower: 0,
+  defaultUpper: 3,
+  minN: 2,
+  maxN: 60,
+  minB: 0,
+  maxB: 4,
+  questMaxB: 6,
+  formulaText: 'f(x) = 0.35x² + 0.5',
+  antiderivativeText: 'F(x) = (0.35/3)x³ + 0.5x',
+  f(x: number): number {
+    return 0.35 * x * x + 0.5;
+  },
+  antiderivative(x: number): number {
+    return (0.35 * x * x * x) / 3 + 0.5 * x;
+  },
+  exactIntegral(b: number, a = 0): number {
+    const val = this.antiderivative(b) - this.antiderivative(a);
+    return Number(val.toFixed(6));
+  },
+  approximateIntegral(b: number, n: number, rule: IntegrationRule, a = 0): number {
+    const steps = Math.max(1, Math.round(n));
+    if (Math.abs(b - a) < 1e-9) return 0;
+    const dx = (b - a) / steps;
+    let sum = 0;
+    for (let i = 0; i < steps; i++) {
+      const x0 = a + i * dx;
+      const x1 = a + (i + 1) * dx;
+      if (rule === 'left') {
+        sum += this.f(x0) * dx;
+      } else if (rule === 'right') {
+        sum += this.f(x1) * dx;
+      } else if (rule === 'mid') {
+        sum += this.f((x0 + x1) / 2) * dx;
+      } else {
+        sum += ((this.f(x0) + this.f(x1)) / 2) * dx;
+      }
+    }
+    return Number(sum.toFixed(6));
+  },
+  exactSolidVolume(b = 3, sweepDeg = 360): number {
+    // π ∫₀ᵇ (0.35x² + 0.5)² dx = π [ 0.1225/5 b⁵ + 0.35/3 b³ + 0.25 b ]
+    const raw =
+      Math.PI *
+      ((0.1225 / 5) * Math.pow(b, 5) + (0.35 / 3) * Math.pow(b, 3) + 0.25 * b) *
+      (sweepDeg / 360);
+    return Number(raw.toFixed(4));
+  },
+  diskSolidVolume(b = 3, slices = 16, sweepDeg = 360): number {
+    const count = Math.max(1, Math.round(slices));
+    const dx = b / count;
+    let vol = 0;
+    for (let i = 0; i < count; i++) {
+      const midX = (i + 0.5) * dx;
+      const r = this.f(midX);
+      vol += Math.PI * r * r * dx * (sweepDeg / 360);
+    }
+    return Number(vol.toFixed(4));
+  },
+};
+
+function gcdInt(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
+export interface FractionLabEvaluation {
+  lcm: number;
+  eq1: number;
+  eq2: number;
+  sumNum: number;
+  simplifiedSumNum: number;
+  simplifiedSumDen: number;
+  areEquivalent: boolean;
+  comparisonSymbol: '=' | '>' | '<';
+  val1: number;
+  val2: number;
+  tenthsValue: number;
+  hundredthsValue: number;
+  tenthsAsHundredths: number;
+  decimalComparisonSymbol: '=' | '>' | '<';
+  decimalDiffHundredths: number;
+}
+
+export const FRACTION_LAB_MODEL = {
+  evaluate(
+    n1: number,
+    d1: number,
+    n2: number,
+    d2: number,
+    tenths: number,
+    hundredths: number
+  ): FractionLabEvaluation {
+    const safeD1 = Math.max(2, Math.round(d1));
+    const safeD2 = Math.max(2, Math.round(d2));
+    const safeN1 = Math.max(0, Math.min(safeD1, Math.round(n1)));
+    const safeN2 = Math.max(0, Math.min(safeD2, Math.round(n2)));
+    const safeTenths = Math.max(0, Math.min(10, Math.round(tenths)));
+    const safeHundredths = Math.max(0, Math.min(100, Math.round(hundredths)));
+
+    const lcm = (safeD1 * safeD2) / gcdInt(safeD1, safeD2);
+    const eq1 = safeN1 * (lcm / safeD1);
+    const eq2 = safeN2 * (lcm / safeD2);
+    const sumNum = eq1 + eq2;
+    const sumG = gcdInt(sumNum, lcm);
+    const areEquivalent = safeN1 * safeD2 === safeN2 * safeD1;
+    const comparisonSymbol: '=' | '>' | '<' = areEquivalent
+      ? '='
+      : safeN1 * safeD2 > safeN2 * safeD1
+      ? '>'
+      : '<';
+
+    const tenthsAsHundredths = safeTenths * 10;
+    const decimalComparisonSymbol: '=' | '>' | '<' =
+      tenthsAsHundredths === safeHundredths
+        ? '='
+        : tenthsAsHundredths > safeHundredths
+        ? '>'
+        : '<';
+
+    return {
+      lcm,
+      eq1,
+      eq2,
+      sumNum,
+      simplifiedSumNum: sumNum / sumG,
+      simplifiedSumDen: lcm / sumG,
+      areEquivalent,
+      comparisonSymbol,
+      val1: safeN1 / safeD1,
+      val2: safeN2 / safeD2,
+      tenthsValue: safeTenths / 10,
+      hundredthsValue: safeHundredths / 100,
+      tenthsAsHundredths,
+      decimalComparisonSymbol,
+      decimalDiffHundredths: Math.abs(tenthsAsHundredths - safeHundredths),
+    };
+  },
+  checkDiscovery(state: {
+    n1: number;
+    d1: number;
+    n2: number;
+    d2: number;
+    tenths: number;
+    hundredths: number;
+  }): [boolean, boolean, boolean] {
+    const { n1, d1, n2, d2, tenths, hundredths } = state;
+    const eqHalfQuarter =
+      (n1 === 1 && d1 === 2 && n2 === 2 && d2 === 4) ||
+      (n1 === 2 && d1 === 4 && n2 === 1 && d2 === 2);
+    const sumTwelfths =
+      (n1 === 1 && d1 === 3 && n2 === 1 && d2 === 4) ||
+      (n1 === 1 && d1 === 4 && n2 === 1 && d2 === 3);
+    const decimalCompare = tenths === 4 && hundredths === 35;
+    return [eqHalfQuarter, sumTwelfths, decimalCompare];
+  },
+};
+
+export interface Scene3DStateDescription {
+  headline: string;
+  details: string;
+  mathSummary: string;
+}
+
+export function describe3DSceneState(
+  kind: Scene3DKind,
+  params: Record<string, number>,
+  explode = 0
+): Scene3DStateDescription {
+  switch (kind) {
+    case 'base10-blocks': {
+      const val = Math.max(1, Math.round(params.value ?? 146));
+      const h = Math.floor(val / 100);
+      const t = Math.floor((val % 100) / 10);
+      const o = val % 10;
+      return {
+        headline: `Value = ${val}`,
+        details: `${h} hundred-flat(s), ${t} ten-rod(s), ${o} unit cube(s)`,
+        mathSummary: `${val} = ${h * 100} + ${t * 10} + ${o} (Explode separation: ${explode}%)`,
+      };
+    }
+    case 'polyhedra-volume': {
+      const l = Math.round(params.l ?? 4);
+      const w = Math.round(params.w ?? 3);
+      const h = Math.round(params.h ?? 3);
+      const vol = l * w * h;
+      const sa = 2 * (l * w + w * h + l * h);
+      return {
+        headline: `${l} × ${w} × ${h} Rectangular Prism`,
+        details: `Base layer = ${l * w} cubes, stacked ${h} layers high`,
+        mathSummary: `Volume = ${vol} cubic units • Surface Area = ${sa} sq units`,
+      };
+    }
+    case 'fraction-cake-3d': {
+      const den = Math.max(2, Math.round(params.den ?? 8));
+      const num = Math.max(1, Math.min(den, Math.round(params.num ?? 3)));
+      const pct = ((num / den) * 100).toFixed(1);
+      return {
+        headline: `Fraction = ${num}/${den}`,
+        details: `${num} highlighted wedge(s) out of ${den} equal slices`,
+        mathSummary: `${num}/${den} = ${(num / den).toFixed(3)} = ${pct}% of cylinder volume`,
+      };
+    }
+    case 'algebra-tiles-3d': {
+      const a = params.a ?? 3.5;
+      const b = Math.round(params.b ?? 2);
+      return {
+        headline: `${b}x² + x + 1 at x = ${a}`,
+        details: `${b} square x² slab(s) + 1 linear x-rod + 1 unit cube`,
+        mathSummary: `Value at x=${a}: ${(b * a * a + a + 1).toFixed(2)}`,
+      };
+    }
+    case 'terrain-coords-3d': {
+      const x = params.x ?? 3;
+      const y = params.y ?? 2;
+      const z = params.z ?? 2;
+      const dist = Math.sqrt(x * x + y * y + z * z);
+      return {
+        headline: `Point (${x}, ${y}, ${z})`,
+        details: `Y = ${y >= 0 ? `+${y} above` : `${y} below`} sea-level plane`,
+        mathSummary: `Origin distance √(${x}² + ${y}² + ${z}²) = ${dist.toFixed(2)}`,
+      };
+    }
+    case 'pythagoras-3d-prisms': {
+      const a = params.a ?? 3;
+      const b = params.b ?? 4;
+      const c2 = a * a + b * b;
+      return {
+        headline: `a = ${a}, b = ${b}, c = ${Math.sqrt(c2).toFixed(2)}`,
+        details: `Square prisms of area a² = ${a * a} and b² = ${b * b} match c² = ${c2}`,
+        mathSummary: `${a}² + ${b}² = ${c2} = (${Math.sqrt(c2).toFixed(2)})²`,
+      };
+    }
+    case 'galton-3d-bell': {
+      const p = (params.p ?? 50) / 100;
+      const n = Math.round(params.n ?? 10);
+      return {
+        headline: `Binomial B(n=${n}, p=${p.toFixed(2)})`,
+        details: `${n + 1} probability columns across k = 0..${n} successes`,
+        mathSummary: `Expected mean μ = n·p = ${(n * p).toFixed(2)}`,
+      };
+    }
+    case 'conic-sections-3d': {
+      const tilt = params.tilt ?? 25;
+      const offset = params.offset ?? 1.2;
+      const conic =
+        tilt === 0
+          ? 'Circle'
+          : tilt < 45
+          ? 'Ellipse'
+          : Math.abs(tilt - 45) < 0.5
+          ? 'Parabola'
+          : 'Hyperbola';
+      return {
+        headline: `Conic Section: ${conic}`,
+        details: `Cutting plane tilt = ${tilt}° (cone wall slant = 45°), height = ${offset}`,
+        mathSummary: `${conic} cross-section (${tilt < 45 ? 'tilt < 45°' : tilt === 45 ? 'tilt = 45°' : 'tilt > 45°'})`,
+      };
+    }
+    case 'phasor-helix-3d': {
+      const freq = params.freq ?? 2;
+      const amp = params.amp ?? 1.5;
+      return {
+        headline: `Helix: r = ${amp.toFixed(1)}, ω = ${freq}`,
+        details: `Projects sin(${freq}t) on side wall and cos(${freq}t) on floor`,
+        mathSummary: `(${amp.toFixed(1)} cos(${freq}t), ${amp.toFixed(1)} sin(${freq}t), t) — Period = ${(
+          (2 * Math.PI) /
+          freq
+        ).toFixed(2)}`,
+      };
+    }
+    case 'matrix-cube-3d': {
+      const preset = Math.round(params.preset ?? 0);
+      const t = (params.t ?? 100) / 100;
+      const names = ['Non-Uniform Scale', 'Horizontal Shear', 'Y-Axis Rotation', 'Planar Collapse'];
+      const detVal =
+        preset === 0
+          ? (1 + 0.9 * t) * (1 - 0.3 * t) * (1 + 0.4 * t)
+          : preset === 1 || preset === 2
+          ? 1
+          : Math.max(0.04, 1 - 0.96 * t);
+      return {
+        headline: `${names[preset] ?? 'Transform'} (t = ${Math.round(t * 100)}%)`,
+        details: `Interpolates identity cube smoothly toward target 3×3 matrix`,
+        mathSummary: `Volume scaling factor |det(M)| = ${detVal.toFixed(2)}`,
+      };
+    }
+    case 'calculus-3d-surface-revolution':
+    default: {
+      const mode = Math.round(params.mode ?? 0);
+      const slices = Math.round(params.slices ?? 14);
+      const sweep = Math.round(params.sweep ?? 285);
+      if (mode === 1) {
+        return {
+          headline: '3D Convex Bowl z = 0.15(x² + z²)',
+          details: 'Gradient descent ball rolls opposite ∇z toward global minimum (0, 0)',
+          mathSummary: 'Global minimum at (0, 0) where ∂z/∂x = 0 and ∂z/∂z = 0',
+        };
+      }
+      const diskVol = INTEGRATION_MODEL.diskSolidVolume(3, slices, sweep);
+      const exactVol = INTEGRATION_MODEL.exactSolidVolume(3, sweep);
+      return {
+        headline: `Solid of Revolution: ${INTEGRATION_MODEL.formulaText}`,
+        details: `${slices} cylindrical disks swept ${sweep}° around X-axis over [0, 3]`,
+        mathSummary: `Disk Volume ≈ ${diskVol.toFixed(2)} • Exact π∫₀³ f(x)² dx = ${exactVol.toFixed(2)}`,
+      };
+    }
+  }
+}

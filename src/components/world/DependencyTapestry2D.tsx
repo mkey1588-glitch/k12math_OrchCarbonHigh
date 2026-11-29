@@ -15,7 +15,7 @@ import {
   DEPENDENCY_EDGES,
   getAncestors,
   getDescendants,
-  isNodeUnlocked,
+  getTopicAccess,
 } from '../../data/dependencyEdges';
 import { DependencyEdge, NodeProgress, StrandId } from '../../types/curriculum';
 import { soundEngine } from '../../audio/soundEngine';
@@ -66,7 +66,11 @@ export const DependencyTapestry2D: React.FC<DependencyTapestry2DProps> = ({
   const svgHeight = PAD_Y * 2 + 4 * ROW_Y_STEP + 20;
 
   const selectedNode = NODE_BY_ID[selectedNodeId] ?? ALL_NODES[0];
-  const selectedUnlocked = isNodeUnlocked(selectedNode.id, progressMap, explorerMode);
+  const selectedAccess = getTopicAccess(selectedNode.id, progressMap, explorerMode, NODE_BY_ID);
+  const selectedUnlocked = selectedAccess.unlocked;
+  const nextPrereqNode = selectedAccess.nextActionablePrereqId
+    ? NODE_BY_ID[selectedAccess.nextActionablePrereqId]
+    : null;
 
   // Ordered ancestral lineage story from K to selected node
   const orderedAncestors = useMemo(() => {
@@ -287,7 +291,7 @@ export const DependencyTapestry2D: React.FC<DependencyTapestry2DProps> = ({
               {ALL_NODES.map((n) => {
                 const pos = nodeCoords.get(n.id)!;
                 const prog = progressMap[n.id];
-                const unlocked = isNodeUnlocked(n.id, progressMap, explorerMode);
+                const unlocked = getTopicAccess(n.id, progressMap, explorerMode, NODE_BY_ID).unlocked;
                 const isSel = n.id === selectedNodeId;
                 const isAnc = ancestors.has(n.id);
                 const isDesc = descendants.has(n.id);
@@ -424,19 +428,33 @@ export const DependencyTapestry2D: React.FC<DependencyTapestry2DProps> = ({
                   <p className="text-xs text-slate-400 mt-1">{selectedNode.summary}</p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={!selectedUnlocked}
-                  onClick={() => onEnterArena(selectedNode.id)}
-                  className={`w-full py-2.5 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
-                    selectedUnlocked
-                      ? 'bg-gradient-to-r from-cyan-500 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white'
-                      : 'bg-slate-800 text-slate-400 cursor-not-allowed'
-                  }`}
-                >
-                  <span>Enter Mission Arena</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+                {selectedUnlocked ? (
+                  <button
+                    type="button"
+                    onClick={() => onEnterArena(selectedNode.id)}
+                    className="w-full py-2.5 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer bg-gradient-to-r from-cyan-500 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white"
+                  >
+                    <span>Enter Mission Arena</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="w-full py-2 px-3 rounded-xl bg-slate-800 text-amber-300 border border-amber-400/25 text-xs font-medium flex items-center justify-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Locked in Campaign Mode</span>
+                    </div>
+                    {nextPrereqNode && (
+                      <button
+                        type="button"
+                        onClick={() => onEnterArena(nextPrereqNode.id)}
+                        className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <span>Start Next Prerequisite: {nextPrereqNode.title}</span>
+                        <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Ancestral Lineage Chain */}
                 <div className="border-t border-white/10 pt-3">

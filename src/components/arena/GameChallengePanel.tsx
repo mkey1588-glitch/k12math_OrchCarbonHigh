@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Timer,
   ArrowRight,
+  Lock,
 } from 'lucide-react';
 import {
   ChallengeQuestion,
@@ -20,7 +21,7 @@ import {
 } from '../../types/curriculum';
 import { evaluateTactileQuest } from '../../data/scenarioEvaluators';
 import { generateChallengeQuestion } from '../../challenges/questionGenerators';
-import { getUnlockEdges } from '../../data/dependencyEdges';
+import { getTopicAccess, getUnlockEdges } from '../../data/dependencyEdges';
 import { NODE_BY_ID } from '../../data/curriculumIndex';
 import { soundEngine } from '../../audio/soundEngine';
 
@@ -30,8 +31,14 @@ interface GameChallengePanelProps {
   zenMode: boolean;
   onToggleZenMode: () => void;
   progress: NodeProgress;
-  onQuestComplete: () => void;
-  onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3, xpGain: number) => void;
+  progressMap: Record<string, NodeProgress>;
+  explorerMode: boolean;
+  initialSubMode?: 'quest' | 'arcade';
+  initialStageIdx?: number;
+  onSubModeChange?: (mode: 'quest' | 'arcade') => void;
+  onStageIdxChange?: (idx: number) => void;
+  onQuestStageSolved: (stageId: string, totalStages: number) => void;
+  onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3) => void;
   onTeleportNode: (nodeId: string) => void;
 }
 
@@ -41,15 +48,22 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
   zenMode,
   onToggleZenMode,
   progress,
-  onQuestComplete,
+  progressMap,
+  explorerMode,
+  initialSubMode = 'quest',
+  initialStageIdx = 0,
+  onSubModeChange,
+  onStageIdxChange,
+  onQuestStageSolved,
   onArcadeComplete,
   onTeleportNode,
 }) => {
-  const [subMode, setSubMode] = useState<'quest' | 'arcade'>('quest');
+  const [subMode, setSubMode] = useState<'quest' | 'arcade'>(initialSubMode);
 
   // ====== SUB-MODE A: TACTILE SIMULATION QUEST ======
-  const [stageIdx, setStageIdx] = useState(0);
-  const [solvedStages, setSolvedStages] = useState<Record<number, boolean>>({});
+  const [stageIdx, setStageIdx] = useState(
+    Math.min(Math.max(0, initialStageIdx), Math.max(0, node.tactileQuests.length - 1))
+  );
   const [showQuestHint, setShowQuestHint] = useState(cognitiveDepth === 'sprout');
   const [questFeedback, setQuestFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
@@ -61,10 +75,11 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
   });
 
   useEffect(() => {
-    setStageIdx(0);
-    setSolvedStages({});
+    setStageIdx(
+      Math.min(Math.max(0, initialStageIdx), Math.max(0, node.tactileQuests.length - 1))
+    );
     setQuestFeedback(null);
-  }, [node.id]);
+  }, [node.id, initialStageIdx, node.tactileQuests.length]);
 
   useEffect(() => {
     const st = node.tactileQuests[stageIdx] ?? node.tactileQuests[0];
@@ -82,25 +97,25 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
     Math.min(100, Math.round(100 - (diffFromTarget / (Math.abs(stage.targetValue) + 10)) * 100))
   );
 
+  const solvedCount = node.tactileQuests.filter((q) =>
+    progress.solvedQuestIds.includes(q.id)
+  ).length;
+
   const checkTactileQuest = () => {
     const hit = diffFromTarget <= stage.tolerance;
     if (hit) {
       soundEngine.playSuccessChord(stageIdx + 1);
-      const nextSolved = { ...solvedStages, [stageIdx]: true };
-      setSolvedStages(nextSolved);
+      onQuestStageSolved(stage.id, node.tactileQuests.length);
       setQuestFeedback({
         ok: true,
         msg: `Target Locked! ${stage.successInsight}`,
       });
-      if (Object.keys(nextSolved).length >= node.tactileQuests.length) {
-        soundEngine.playMasteryFanfare();
-        onQuestComplete();
-      }
     } else {
       soundEngine.playWrongBuzz();
+      setShowQuestHint(true);
       setQuestFeedback({
         ok: false,
-        msg: `Current output is ${currentQuestOutput} ${stage.unit} (Target: ${stage.targetValue} ${stage.unit}). Tune the controls closer!`,
+        msg: `Incorrect calibration: current output is ${currentQuestOutput} ${stage.unit} (Target: ${stage.targetValue} ${stage.unit}). Adjust the controls and try again!`,
       });
     }
   };
@@ -113,11 +128,15 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
   const [shields, setShields] = useState(3);
   const [combo, setCombo] = useState(1);
   const [score, setScore] = useState(0);
-  const [correctCount, setCorrectCount] = useState(0);
+  const [resolvedCount, setResolvedCount] = useState(0);
+  const [firstTryCount, setFirstTryCount] = useState(0);
   const [timeLeft, setTimeLeft] = useState(30);
-  const [selectedChoice, setSelectedChoice] = useState<number | null>(null);
+  const [wrongChoices, setWrongChoices] = useState<number[]>([]);
+  const [questionResolved, setQuestionResolved] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
   const [showVisualHint, setShowVisualHint] = useState(cognitiveDepth === 'sprout');
   const [arcadeFinished, setArcadeFinished] = useState(false);
+  const [lastEarnedStars, setLastEarnedStars] = useState<0 | 1 | 2 | 3>(0);
 
   const startArcade = (selectedTier: 1 | 2 | 3) => {
     soundEngine.playSelectNode();
@@ -134,23 +153,34 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
     setShields(3);
     setCombo(1);
     setScore(0);
-    setCorrectCount(0);
+    setResolvedCount(0);
+    setFirstTryCount(0);
     setTimeLeft(30);
-    setSelectedChoice(null);
+    setWrongChoices([]);
+    setQuestionResolved(false);
+    setTimedOut(false);
     setShowVisualHint(cognitiveDepth === 'sprout');
     setArcadeFinished(false);
+    setLastEarnedStars(0);
     setArcadeActive(true);
   };
 
   useEffect(() => {
-    if (!arcadeActive || arcadeFinished || selectedChoice !== null || zenMode || cognitiveDepth === 'sprout') {
+    if (
+      !arcadeActive ||
+      arcadeFinished ||
+      questionResolved ||
+      timedOut ||
+      zenMode ||
+      cognitiveDepth === 'sprout'
+    ) {
       return;
     }
     const timer = setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           soundEngine.playWrongBuzz();
-          setSelectedChoice(-1); // Timeout
+          setTimedOut(true);
           setShields((s) => Math.max(0, s - 1));
           setCombo(1);
           return 0;
@@ -159,23 +189,27 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [arcadeActive, arcadeFinished, selectedChoice, zenMode, cognitiveDepth]);
+  }, [arcadeActive, arcadeFinished, questionResolved, timedOut, zenMode, cognitiveDepth]);
 
   const currentQ = questions[qIndex];
 
   const handleAnswer = (idx: number) => {
-    if (selectedChoice !== null || !currentQ) return;
-    setSelectedChoice(idx);
+    if (questionResolved || timedOut || !currentQ || wrongChoices.includes(idx)) return;
     if (idx === currentQ.correctIndex) {
       soundEngine.playSuccessChord(combo);
+      const isFirstTry = wrongChoices.length === 0;
       const bonus = (zenMode ? 15 : timeLeft) * 2;
-      setScore((s) => s + (100 + bonus) * combo);
-      setCorrectCount((c) => c + 1);
+      setScore((s) => s + (isFirstTry ? 100 + bonus : 65) * combo);
+      setResolvedCount((c) => c + 1);
+      if (isFirstTry) setFirstTryCount((c) => c + 1);
       setCombo((c) => Math.min(5, c + 1));
+      setQuestionResolved(true);
     } else {
       soundEngine.playWrongBuzz();
+      setWrongChoices((prev) => [...prev, idx]);
       setShields((s) => Math.max(0, s - 1));
       setCombo(1);
+      setShowVisualHint(true);
     }
   };
 
@@ -183,14 +217,22 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
     soundEngine.playClick();
     if (shields <= 0 || qIndex + 1 >= questions.length) {
       const earnedStars: 0 | 1 | 2 | 3 =
-        correctCount >= 5 ? 3 : correctCount >= 4 ? 2 : correctCount >= 2 ? 1 : 0;
-      const xpGain = 20 + correctCount * 15 + earnedStars * 20;
+        firstTryCount >= 5
+          ? 3
+          : resolvedCount >= 4 && firstTryCount >= 3
+          ? 2
+          : resolvedCount >= 3
+          ? 1
+          : 0;
+      setLastEarnedStars(earnedStars);
       if (earnedStars >= 1) soundEngine.playMasteryFanfare();
-      onArcadeComplete(score, earnedStars, xpGain);
+      onArcadeComplete(score, earnedStars);
       setArcadeFinished(true);
     } else {
       setQIndex((i) => i + 1);
-      setSelectedChoice(null);
+      setWrongChoices([]);
+      setQuestionResolved(false);
+      setTimedOut(false);
       setTimeLeft(30);
       setShowVisualHint(cognitiveDepth === 'sprout');
     }
@@ -205,7 +247,10 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
         <div className="flex gap-2 p-1 rounded-2xl bg-slate-900/90 border border-white/10">
           <button
             type="button"
-            onClick={() => setSubMode('quest')}
+            onClick={() => {
+              setSubMode('quest');
+              onSubModeChange?.('quest');
+            }}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
               subMode === 'quest'
                 ? 'bg-gradient-to-r from-emerald-500/30 to-cyan-500/30 text-white border border-emerald-400/40'
@@ -213,11 +258,16 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
             }`}
           >
             <Target className="w-4 h-4 text-emerald-300" />
-            <span>Tactile Simulation Quest ({Object.keys(solvedStages).length}/{node.tactileQuests.length})</span>
+            <span>
+              Tactile Simulation Quest ({solvedCount}/{node.tactileQuests.length})
+            </span>
           </button>
           <button
             type="button"
-            onClick={() => setSubMode('arcade')}
+            onClick={() => {
+              setSubMode('arcade');
+              onSubModeChange?.('arcade');
+            }}
             className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 transition cursor-pointer ${
               subMode === 'arcade'
                 ? 'bg-gradient-to-r from-purple-500/30 to-pink-500/30 text-white border border-purple-400/40'
@@ -225,7 +275,7 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
             }`}
           >
             <Gamepad2 className="w-4 h-4 text-purple-300" />
-            <span>Star-Forge Arcade (Best: {progress.stars}★)</span>
+            <span>Star-Forge Arcade (Best: {progress.arcadeStars}★)</span>
           </button>
         </div>
 
@@ -239,7 +289,9 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           }`}
         >
           <Timer className="w-3.5 h-3.5" />
-          <span>{zenMode || cognitiveDepth === 'sprout' ? 'Zen Mode (Untimed)' : 'Timed Mode (30s)'}</span>
+          <span>
+            {zenMode || cognitiveDepth === 'sprout' ? 'Zen Mode (Untimed)' : 'Timed Mode (30s)'}
+          </span>
         </button>
       </div>
 
@@ -248,28 +300,34 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           {/* Stage Pills */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
             <div className="flex flex-wrap gap-2">
-              {node.tactileQuests.map((st, idx) => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => setStageIdx(idx)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
-                    idx === stageIdx
-                      ? 'bg-cyan-500/25 text-white border-cyan-400/45'
-                      : solvedStages[idx]
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
-                      : 'bg-slate-900/80 text-slate-400 border-white/10'
-                  }`}
-                >
-                  {solvedStages[idx] && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
-                  <span>Mission {idx + 1}</span>
-                </button>
-              ))}
+              {node.tactileQuests.map((st, idx) => {
+                const isSolved = progress.solvedQuestIds.includes(st.id);
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    onClick={() => {
+                      setStageIdx(idx);
+                      onStageIdxChange?.(idx);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                      idx === stageIdx
+                        ? 'bg-cyan-500/25 text-white border-cyan-400/45'
+                        : isSolved
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                        : 'bg-slate-900/80 text-slate-400 border-white/10'
+                    }`}
+                  >
+                    {isSolved && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />}
+                    <span>Mission {idx + 1}</span>
+                  </button>
+                );
+              })}
             </div>
             {progress.questDone && (
               <span className="text-xs font-bold text-emerald-300 flex items-center gap-1">
                 <Sparkles className="w-4 h-4" />
-                <span>All 3 Quests Cleared!</span>
+                <span>All 3 Quests Cleared (1★ Mastery Earned)!</span>
               </span>
             )}
           </div>
@@ -287,20 +345,23 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
               <div className="space-y-3 bg-slate-950/80 rounded-2xl p-4 border border-white/10">
                 {stage.controls.map((ctrl) => {
                   const v = questVals[ctrl.id] ?? ctrl.initial;
+                  const inputId = `quest-${stage.id}-${ctrl.id}`;
                   return (
                     <div key={ctrl.id} className="space-y-1">
-                      <div className="flex justify-between text-xs">
+                      <label htmlFor={inputId} className="flex justify-between text-xs">
                         <span className="text-slate-300 font-medium">{ctrl.label}</span>
                         <span className="font-mono font-bold text-cyan-300">
                           {v} {ctrl.unit}
                         </span>
-                      </div>
+                      </label>
                       <input
+                        id={inputId}
                         type="range"
                         min={ctrl.min}
                         max={ctrl.max}
                         step={ctrl.step}
                         value={v}
+                        aria-label={ctrl.label}
                         onChange={(e) =>
                           setQuestVals((prev) => ({ ...prev, [ctrl.id]: Number(e.target.value) }))
                         }
@@ -331,12 +392,15 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
 
               {showQuestHint && (
                 <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-400/30 text-xs text-amber-100">
-                  <strong>Hint: </strong>{stage.hint}
+                  <strong>Hint: </strong>
+                  {stage.hint}
                 </div>
               )}
 
               {questFeedback && (
                 <div
+                  role={questFeedback.ok ? 'status' : 'alert'}
+                  aria-live="polite"
                   className={`p-3.5 rounded-xl border text-xs font-medium ${
                     questFeedback.ok
                       ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
@@ -367,7 +431,9 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
               </div>
               <div className="w-full space-y-1 text-xs">
                 <div className="flex justify-between text-slate-400">
-                  <span>Target: {stage.targetValue} {stage.unit}</span>
+                  <span>
+                    Target: {stage.targetValue} {stage.unit}
+                  </span>
                   <span className="text-cyan-300 font-mono">{closenessPct}% Aligned</span>
                 </div>
                 <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
@@ -385,7 +451,6 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           </div>
         </div>
       ) : !arcadeActive ? (
-        /* Star-Forge Lobby */
         <div className="glass-card rounded-2xl p-6 text-center space-y-5 border border-purple-400/25">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-purple-300">
@@ -393,15 +458,30 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
             </span>
             <h3 className="text-xl font-bold text-white mt-1">Star-Forge Wave &amp; Boss Trial</h3>
             <p className="text-xs text-slate-300 max-w-xl mx-auto mt-1">
-              Face 5 freshly generated mathematical missions with 3 Shield Crystals and Combo Multipliers. Score 4/5 for 2★ or 5/5 for 3★ Mastery!
+              Face 5 freshly generated mathematical missions with 3 Shield Crystals. Wrong answers deduct 1 Shield and reveal a hint so you can correct your reasoning!
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto">
             {[
-              { t: 1 as const, name: 'Apprentice Wave', desc: 'Foundational numbers & clear real-world setups', color: 'border-emerald-400/35 hover:bg-emerald-500/15' },
-              { t: 2 as const, name: 'Vanguard Wave', desc: 'Multi-step reasoning & misconception traps', color: 'border-cyan-400/35 hover:bg-cyan-500/15' },
-              { t: 3 as const, name: 'Grandmaster Trial', desc: 'Deep synthesis & cross-concept mastery', color: 'border-purple-400/35 hover:bg-purple-500/15' },
+              {
+                t: 1 as const,
+                name: 'Apprentice Wave',
+                desc: 'Foundational numbers & clear real-world setups',
+                color: 'border-emerald-400/35 hover:bg-emerald-500/15',
+              },
+              {
+                t: 2 as const,
+                name: 'Vanguard Wave',
+                desc: 'Multi-step reasoning & misconception traps',
+                color: 'border-cyan-400/35 hover:bg-cyan-500/15',
+              },
+              {
+                t: 3 as const,
+                name: 'Grandmaster Trial',
+                desc: 'Deep synthesis & cross-concept mastery',
+                color: 'border-purple-400/35 hover:bg-purple-500/15',
+              },
             ].map((item) => (
               <button
                 key={item.t}
@@ -420,27 +500,25 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           </div>
         </div>
       ) : arcadeFinished ? (
-        /* End-of-Run Mastery Victory Panel */
         <div className="glass-card rounded-2xl p-6 text-center space-y-5 border border-amber-400/30">
           <div className="flex justify-center gap-2">
-            {[1, 2, 3].map((s) => {
-              const earned = correctCount >= 5 ? 3 : correctCount >= 4 ? 2 : correctCount >= 2 ? 1 : 0;
-              return (
-                <Star
-                  key={s}
-                  className={`w-10 h-10 ${
-                    earned >= s ? 'fill-amber-400 text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.7)]' : 'text-slate-700'
-                  }`}
-                />
-              );
-            })}
+            {[1, 2, 3].map((s) => (
+              <Star
+                key={s}
+                className={`w-10 h-10 ${
+                  lastEarnedStars >= s
+                    ? 'fill-amber-400 text-amber-300 drop-shadow-[0_0_12px_rgba(251,191,36,0.7)]'
+                    : 'text-slate-700'
+                }`}
+              />
+            ))}
           </div>
           <div>
             <h3 className="text-2xl font-extrabold text-white">
-              {correctCount >= 4 ? 'Constellation Mastery Forged!' : 'Wave Complete!'}
+              {lastEarnedStars >= 2 ? 'Constellation Mastery Forged!' : 'Wave Complete!'}
             </h3>
             <p className="text-sm text-slate-300 mt-1">
-              Solved <strong className="text-emerald-300">{correctCount} / {questions.length}</strong> • Final Score:{' '}
+              Resolved <strong className="text-emerald-300">{resolvedCount} / {questions.length}</strong> ({firstTryCount} first-try) • Score:{' '}
               <strong className="text-cyan-300 font-mono">{score}</strong>
             </p>
           </div>
@@ -448,20 +526,31 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           {unlocks.length > 0 && (
             <div className="max-w-lg mx-auto p-3.5 rounded-2xl bg-cyan-500/10 border border-cyan-400/25 space-y-2">
               <div className="text-xs font-bold text-cyan-300 uppercase tracking-wider">
-                Energized Downstream Horizons
+                Downstream Horizons
               </div>
               <div className="flex flex-wrap justify-center gap-2">
                 {unlocks.map((e) => {
                   const u = NODE_BY_ID[e.to];
                   if (!u) return null;
+                  const access = getTopicAccess(u.id, progressMap, explorerMode, NODE_BY_ID);
+                  const nextTarget = access.unlocked
+                    ? u
+                    : access.nextActionablePrereqId
+                    ? NODE_BY_ID[access.nextActionablePrereqId]
+                    : null;
                   return (
                     <button
                       key={e.id}
                       type="button"
-                      onClick={() => onTeleportNode(u.id)}
+                      onClick={() => nextTarget && onTeleportNode(nextTarget.id)}
                       className="px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-xs text-cyan-200 border border-cyan-400/30 cursor-pointer flex items-center gap-1"
                     >
-                      <span>{u.title}</span>
+                      {!access.unlocked && <Lock className="w-3 h-3 text-amber-300" />}
+                      <span>
+                        {access.unlocked
+                          ? u.title
+                          : `Locked (${u.title}) → Next: ${nextTarget?.title ?? 'Prereq'}`}
+                      </span>
                       <ArrowRight className="w-3 h-3" />
                     </button>
                   );
@@ -489,9 +578,7 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
           </div>
         </div>
       ) : currentQ ? (
-        /* Active Question Wave */
         <div className="glass-card rounded-2xl p-5 space-y-4 border border-purple-400/25">
-          {/* Arcade HUD Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
             <div className="flex items-center gap-3 text-xs">
               <span className="font-bold text-cyan-300">
@@ -529,19 +616,24 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {currentQ.choices.map((choice, idx) => {
-              const isPicked = selectedChoice === idx;
+              const isWrong = wrongChoices.includes(idx);
               const isRight = idx === currentQ.correctIndex;
+              const disabled = questionResolved || timedOut || isWrong || shields <= 0;
+
               let btnStyle = 'bg-slate-900/80 hover:bg-slate-800 border-white/15 text-slate-100';
-              if (selectedChoice !== null) {
-                if (isRight) btnStyle = 'bg-emerald-500/20 border-emerald-400 text-emerald-100';
-                else if (isPicked) btnStyle = 'bg-rose-500/20 border-rose-400 text-rose-100';
-                else btnStyle = 'bg-slate-900/40 border-white/5 text-slate-500';
+              if ((questionResolved || timedOut || shields <= 0) && isRight) {
+                btnStyle = 'bg-emerald-500/20 border-emerald-400 text-emerald-100';
+              } else if (isWrong) {
+                btnStyle = 'bg-rose-500/20 border-rose-400/70 text-rose-200 opacity-70';
+              } else if (questionResolved || timedOut) {
+                btnStyle = 'bg-slate-900/40 border-white/5 text-slate-500';
               }
+
               return (
                 <button
                   key={idx}
                   type="button"
-                  disabled={selectedChoice !== null}
+                  disabled={disabled}
                   onClick={() => handleAnswer(idx)}
                   className={`p-3.5 rounded-xl border text-left text-sm font-medium transition cursor-pointer ${btnStyle}`}
                 >
@@ -561,13 +653,15 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
               <span>{showVisualHint ? 'Hide Visual Hint' : 'Visual Hint Lens'}</span>
             </button>
 
-            {selectedChoice !== null && (
+            {(questionResolved || timedOut || shields <= 0) && (
               <button
                 type="button"
                 onClick={nextQuestion}
                 className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-purple-600 text-white text-sm font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <span>{shields <= 0 || qIndex + 1 >= questions.length ? 'Finish Wave' : 'Next Challenge'}</span>
+                <span>
+                  {shields <= 0 || qIndex + 1 >= questions.length ? 'Finish Wave' : 'Next Challenge'}
+                </span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
@@ -575,24 +669,41 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
 
           {showVisualHint && (
             <div className="p-3 rounded-xl bg-amber-950/35 border border-amber-400/25 text-xs text-amber-100">
-              <strong>Visual Hint: </strong>{currentQ.visualHint}
+              <strong>Visual Hint: </strong>
+              {currentQ.visualHint}
             </div>
           )}
 
-          {selectedChoice !== null && (
+          {/* Retry Feedback after wrong click while still active */}
+          {!questionResolved && !timedOut && wrongChoices.length > 0 && shields > 0 && (
             <div
+              role="alert"
+              className="p-3 rounded-xl border bg-rose-950/40 border-rose-400/40 text-xs text-rose-100"
+            >
+              <strong>Incorrect attempt ({wrongChoices.length}) — 1 Shield lost! </strong>
+              Use the visual hint above and select the corrected answer.
+            </div>
+          )}
+
+          {/* Resolved / Timed Out / Shields Exhausted Explanation */}
+          {(questionResolved || timedOut || shields <= 0) && (
+            <div
+              role="status"
+              aria-live="polite"
               className={`p-3.5 rounded-xl border text-xs ${
-                selectedChoice === currentQ.correctIndex
+                questionResolved
                   ? 'bg-emerald-950/40 border-emerald-400/35 text-emerald-100'
                   : 'bg-rose-950/40 border-rose-400/35 text-rose-100'
               }`}
             >
               <strong>
-                {selectedChoice === currentQ.correctIndex
-                  ? 'Correct! '
-                  : selectedChoice === -1
+                {questionResolved
+                  ? wrongChoices.length > 0
+                    ? 'Corrected! '
+                    : 'Correct! '
+                  : timedOut
                   ? 'Time Expired! '
-                  : 'Not Quite — '}
+                  : 'Shields Exhausted! '}
               </strong>
               {currentQ.explanation}
             </div>

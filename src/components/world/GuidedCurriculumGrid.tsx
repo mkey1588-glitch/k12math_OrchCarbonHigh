@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Search, Star, ArrowRight, Lock, Sparkles } from 'lucide-react';
 import { ALL_NODES, NODE_BY_ID } from '../../data/curriculumIndex';
 import { REALMS, REALM_ORDER, STRANDS, STRAND_ORDER } from '../../data/realmsAndStrands';
-import { getPrereqEdges, isNodeUnlocked } from '../../data/dependencyEdges';
+import { getPrereqEdges, getTopicAccess } from '../../data/dependencyEdges';
 import { NodeProgress, RealmId, StrandId } from '../../types/curriculum';
 import { soundEngine } from '../../audio/soundEngine';
 
@@ -125,10 +125,14 @@ export const GuidedCurriculumGrid: React.FC<GuidedCurriculumGridProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {nodes.map((node) => {
                   const prog = progressMap[node.id];
-                  const unlocked = isNodeUnlocked(node.id, progressMap, explorerMode);
+                  const access = getTopicAccess(node.id, progressMap, explorerMode, NODE_BY_ID);
+                  const unlocked = access.unlocked;
+                  const nextPrereq = access.nextActionablePrereqId
+                    ? NODE_BY_ID[access.nextActionablePrereqId]
+                    : null;
                   const prereqs = getPrereqEdges(node.id);
                   const dimsDone = prog
-                    ? [prog.learnDone, prog.lab2dDone, prog.studio3dDone, prog.questDone].filter(Boolean).length
+                    ? [prog.learnDone, prog.lab2dDone, prog.studio3dDone, prog.stars >= 1].filter(Boolean).length
                     : 0;
 
                   return (
@@ -182,36 +186,44 @@ export const GuidedCurriculumGrid: React.FC<GuidedCurriculumGridProps> = ({
                         )}
                       </div>
 
-                      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3">
+                      <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
                         <div className="text-[11px] text-slate-400">
-                          {dimsDone}/4 Dimensions Explored
+                          {dimsDone}/4 Dimensions Complete
                         </div>
-                        <button
-                          type="button"
-                          disabled={!unlocked}
-                          onClick={() => {
-                            soundEngine.playSelectNode();
-                            onEnterArena(node.id);
-                          }}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
-                            unlocked
-                              ? 'bg-gradient-to-r from-cyan-500/85 to-purple-600/85 hover:from-cyan-400 hover:to-purple-500 text-white'
-                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                          }`}
-                        >
-                          {unlocked ? (
-                            <>
-                              <Sparkles className="w-3.5 h-3.5" />
-                              <span>Launch Arena</span>
-                              <ArrowRight className="w-3.5 h-3.5" />
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3.5 h-3.5" />
+                        {unlocked ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundEngine.playSelectNode();
+                              onEnterArena(node.id);
+                            }}
+                            className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer bg-gradient-to-r from-cyan-500/85 to-purple-600/85 hover:from-cyan-400 hover:to-purple-500 text-white"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            <span>Launch Arena</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-2.5 py-1.5 rounded-xl text-[11px] font-medium bg-slate-800 text-slate-400 flex items-center gap-1">
+                              <Lock className="w-3 h-3" />
                               <span>Locked</span>
-                            </>
-                          )}
-                        </button>
+                            </span>
+                            {nextPrereq && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  soundEngine.playSelectNode();
+                                  onEnterArena(nextPrereq.id);
+                                }}
+                                className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/35 flex items-center gap-1 cursor-pointer"
+                              >
+                                <span>Unlock Next: {nextPrereq.title.split('&')[0].trim()}</span>
+                                <ArrowRight className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );

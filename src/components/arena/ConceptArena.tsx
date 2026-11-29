@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -15,11 +15,13 @@ import {
 import {
   ArenaDimension,
   CognitiveDepth,
+  ExplanatoryApproach,
   MathNode,
   NodeProgress,
+  SessionState,
 } from '../../types/curriculum';
 import { REALMS, STRANDS } from '../../data/realmsAndStrands';
-import { getPrereqEdges } from '../../data/dependencyEdges';
+import { getPrereqEdges, hasMathematicalEvidence } from '../../data/dependencyEdges';
 import { LearnLensesPanel } from './LearnLensesPanel';
 import { Lab2DPanel } from './Lab2DPanel';
 import { Math3DStudio } from './Math3DStudio';
@@ -31,40 +33,58 @@ interface ConceptArenaProps {
   node: MathNode;
   progress: NodeProgress;
   progressMap: Record<string, NodeProgress>;
+  explorerMode: boolean;
   cognitiveDepth: CognitiveDepth;
   onChangeDepth: (depth: CognitiveDepth) => void;
   zenMode: boolean;
   onToggleZenMode: () => void;
   historyStack: string[];
+  session: SessionState;
+  onUpdateSession: (patch: Partial<SessionState>) => void;
   onBackToMap: () => void;
   onBackHistory: () => void;
   onTeleportNode: (nodeId: string) => void;
-  onMarkDimensionDone: (dim: 'learnDone' | 'lab2dDone' | 'studio3dDone' | 'questDone', xpGain?: number) => void;
-  onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3, xpGain: number) => void;
+  onRecordParticipation: (dim: 'learnDone' | 'lab2dDone' | 'studio3dDone') => void;
+  onQuestStageSolved: (stageId: string, totalStages: number) => void;
+  onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3) => void;
 }
 
 export const ConceptArena: React.FC<ConceptArenaProps> = ({
   node,
   progress,
   progressMap,
+  explorerMode,
   cognitiveDepth,
   onChangeDepth,
   zenMode,
   onToggleZenMode,
   historyStack,
+  session,
+  onUpdateSession,
   onBackToMap,
   onBackHistory,
   onTeleportNode,
-  onMarkDimensionDone,
+  onRecordParticipation,
+  onQuestStageSolved,
   onArcadeComplete,
 }) => {
-  const [dimension, setDimension] = useState<ArenaDimension>('learn');
+  const [dimension, setDimension] = useState<ArenaDimension>(session.activeDimension);
   const [showDepDrawer, setShowDepDrawer] = useState(true);
+
+  useEffect(() => {
+    setDimension(session.activeDimension);
+  }, [session.activeDimension]);
+
+  const selectDimension = (dim: ArenaDimension) => {
+    soundEngine.playClick();
+    setDimension(dim);
+    onUpdateSession({ activeDimension: dim });
+  };
 
   const realm = REALMS[node.realmId];
   const strand = STRANDS[node.strand];
   const prereqs = getPrereqEdges(node.id);
-  const readyPrereqs = prereqs.filter((e) => (progressMap[e.from]?.stars ?? 0) >= 1).length;
+  const readyPrereqs = prereqs.filter((e) => hasMathematicalEvidence(progressMap[e.from])).length;
 
   const tabs: Array<{
     id: ArenaDimension;
@@ -75,11 +95,16 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
     { id: 'learn', label: '1. Learn & Scenarios', icon: BookOpen, done: progress.learnDone },
     { id: 'lab2d', label: '2. 2D Animation Lab', icon: FlaskConical, done: progress.lab2dDone },
     { id: 'studio3d', label: '3. 3D Spatial Studio', icon: Box, done: progress.studio3dDone },
-    { id: 'challenge', label: '4. Game Arena', icon: Gamepad2, done: progress.questDone && progress.stars >= 1 },
+    {
+      id: 'challenge',
+      label: '4. Game Arena',
+      icon: Gamepad2,
+      done: progress.stars >= 1,
+    },
   ];
 
   return (
-    <div className="min-h-[calc(100vh-64px)] cosmic-bg px-4 sm:px-6 py-5">
+    <div className="min-h-[calc(100vh-64px)] cosmic-bg px-3 sm:px-6 py-4 sm:py-5">
       <div className="max-w-[1520px] mx-auto space-y-4">
         {/* Arena Header Bar */}
         <div className="glass-panel rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -119,8 +144,8 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-white">{node.title}</h1>
-              <div className="flex items-center gap-0.5">
+              <h1 className="text-lg sm:text-2xl font-extrabold text-white">{node.title}</h1>
+              <div className="flex items-center gap-0.5" aria-label={`Mastery rating ${progress.stars} of 3 stars`}>
                 {[1, 2, 3].map((s) => (
                   <Star
                     key={s}
@@ -184,7 +209,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
         </div>
 
         {/* 4 Dimension Navigation Tabs */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5" role="tablist" aria-label="Concept dimensions">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = dimension === tab.id;
@@ -192,10 +217,9 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => {
-                  soundEngine.playClick();
-                  setDimension(tab.id);
-                }}
+                role="tab"
+                aria-selected={active}
+                onClick={() => selectDimension(tab.id)}
                 className={`p-3 rounded-2xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
                   active
                     ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border-cyan-400/50 text-white shadow-[0_0_20px_rgba(34,211,238,0.18)]'
@@ -220,21 +244,26 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
                 node={node}
                 cognitiveDepth={cognitiveDepth}
                 isDone={progress.learnDone}
-                onMarkDone={() => onMarkDimensionDone('learnDone', 25)}
+                initialApproachKey={session.activeApproachKey}
+                onChangeApproachKey={(key: ExplanatoryApproach['key']) =>
+                  onUpdateSession({ activeApproachKey: key })
+                }
+                onMarkDone={() => onRecordParticipation('learnDone')}
               />
             )}
             {dimension === 'lab2d' && (
               <Lab2DPanel
+                key={node.id}
                 node={node}
                 isDone={progress.lab2dDone}
-                onMarkDone={() => onMarkDimensionDone('lab2dDone', 25)}
+                onMarkDone={() => onRecordParticipation('lab2dDone')}
               />
             )}
             {dimension === 'studio3d' && (
               <Math3DStudio
                 node={node}
                 isDone={progress.studio3dDone}
-                onMarkDone={() => onMarkDimensionDone('studio3dDone', 25)}
+                onMarkDone={() => onRecordParticipation('studio3dDone')}
               />
             )}
             {dimension === 'challenge' && (
@@ -244,7 +273,13 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
                 zenMode={zenMode}
                 onToggleZenMode={onToggleZenMode}
                 progress={progress}
-                onQuestComplete={() => onMarkDimensionDone('questDone', 40)}
+                progressMap={progressMap}
+                explorerMode={explorerMode}
+                initialSubMode={session.challengeSubMode}
+                initialStageIdx={session.questStageIdx}
+                onSubModeChange={(mode) => onUpdateSession({ challengeSubMode: mode })}
+                onStageIdxChange={(idx) => onUpdateSession({ questStageIdx: idx })}
+                onQuestStageSolved={onQuestStageSolved}
                 onArcadeComplete={onArcadeComplete}
                 onTeleportNode={onTeleportNode}
               />
@@ -255,6 +290,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
             <DependencyDrawer
               nodeId={node.id}
               progressMap={progressMap}
+              explorerMode={explorerMode}
               onTeleportNode={onTeleportNode}
               onClose={() => setShowDepDrawer(false)}
             />

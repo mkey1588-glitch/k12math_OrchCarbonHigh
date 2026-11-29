@@ -1,8 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lab2DKind } from '../../../types/curriculum';
+import { FRACTION_LAB_MODEL } from '../../../data/mathModels';
+import { ValidatedDiscoveryState } from '../Lab2DPanel';
 import { soundEngine } from '../../../audio/soundEngine';
 
-export const ElementaryLabRenderer: React.FC<{ kind: Lab2DKind }> = ({ kind }) => {
+export const ElementaryLabRenderer: React.FC<{
+  kind: Lab2DKind;
+  onDiscoveryUpdate?: (items: ValidatedDiscoveryState[]) => void;
+}> = ({ kind, onDiscoveryUpdate }) => {
   switch (kind) {
     case 'place-value-bundler':
       return <PlaceValueBundlerLab />;
@@ -15,7 +20,7 @@ export const ElementaryLabRenderer: React.FC<{ kind: Lab2DKind }> = ({ kind }) =
     case 'array-distributive':
       return <ArrayDistributiveLab />;
     case 'fraction-pizza-bars':
-      return <FractionPizzaBarsLab />;
+      return <FractionPizzaBarsLab onDiscoveryUpdate={onDiscoveryUpdate} />;
     case 'perimeter-area-explorer':
       return <PerimeterAreaExplorerLab />;
     case 'prime-factor-gears':
@@ -28,35 +33,116 @@ export const ElementaryLabRenderer: React.FC<{ kind: Lab2DKind }> = ({ kind }) =
 // 1. K2 Place Value Bundler
 const PlaceValueBundlerLab: React.FC = () => {
   const [total, setTotal] = useState(28);
+  const [lastTransition, setLastTransition] = useState<string>(
+    'Adjust crates, bundles, or loose starberries to explore Base-10 regrouping.'
+  );
+
   const hundreds = Math.floor(total / 100);
   const tens = Math.floor((total % 100) / 10);
   const ones = total % 10;
 
-  const adjust = (delta: number) => {
+  const updateTotal = (nextVal: number, actionLabel: string) => {
+    const clamped = Math.max(0, Math.min(299, nextVal));
+    const prevTens = Math.floor((total % 100) / 10);
+    const prevHundreds = Math.floor(total / 100);
+    const nextTens = Math.floor((clamped % 100) / 10);
+    const nextHundreds = Math.floor(clamped / 100);
+
     soundEngine.playClick();
-    setTotal((t) => Math.max(0, Math.min(299, t + delta)));
+    setTotal(clamped);
+
+    if (nextHundreds > prevHundreds) {
+      setLastTransition(
+        `${actionLabel} → Bundled 10 ten-bundles into 1 hundred-crate! Total is now ${clamped}.`
+      );
+    } else if (nextTens > prevTens && clamped - total < 10) {
+      setLastTransition(
+        `${actionLabel} → Snap! 10 loose starberries bundled into 1 ten-bundle! Total is now ${clamped}.`
+      );
+    } else if (nextTens < prevTens && total - clamped < 10) {
+      setLastTransition(
+        `${actionLabel} → Unbundled 1 ten-bundle into 10 loose starberries! Total is now ${clamped}.`
+      );
+    } else {
+      setLastTransition(`${actionLabel} → Total is now ${clamped} (${hundredsCount(clamped)} hundreds, ${tensCount(clamped)} tens, ${clamped % 10} ones).`);
+    }
   };
+
+  const hundredsCount = (v: number) => Math.floor(v / 100);
+  const tensCount = (v: number) => Math.floor((v % 100) / 10);
+
+  const controls = [
+    { delta: -100, label: '−100 Crate', aria: 'Subtract 100 Crate' },
+    { delta: -10, label: '−10 Bundle', aria: 'Subtract 10 Bundle' },
+    { delta: -1, label: '−1 Berry', aria: 'Subtract 1 Loose Starberry' },
+    { delta: +1, label: '+1 Berry', aria: 'Add 1 Loose Starberry' },
+    { delta: +5, label: '+5 Berries', aria: 'Add 5 Loose Starberries' },
+    { delta: +10, label: '+10 Bundle', aria: 'Add 10 Bundle' },
+    { delta: +100, label: '+100 Crate', aria: 'Add 100 Crate' },
+  ];
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap gap-2">
-          {[-10, -1, +1, +5, +10, +50].map((d) => (
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Place value adjustment buttons">
+          {controls.map((c) => (
             <button
-              key={d}
+              key={c.delta}
               type="button"
-              onClick={() => adjust(d)}
+              aria-label={c.aria}
+              onClick={() => updateTotal(total + c.delta, c.aria)}
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-cyan-200 border border-white/10 cursor-pointer"
             >
-              {d > 0 ? `+${d}` : d} Berry
+              {c.label}
             </button>
           ))}
+          <button
+            type="button"
+            aria-label="Reset Starberries to 0"
+            onClick={() => updateTotal(0, 'Reset to 0')}
+            className="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-slate-300 border border-white/10 cursor-pointer"
+          >
+            Reset
+          </button>
         </div>
-        <div className="text-xl font-extrabold font-mono text-white bg-slate-950/80 px-4 py-1.5 rounded-xl border border-emerald-400/30">
+
+        <div className="text-lg sm:text-xl font-extrabold font-mono text-white bg-slate-950/80 px-4 py-1.5 rounded-xl border border-emerald-400/30">
           {total} = <span className="text-purple-300">{hundreds * 100}</span> +{' '}
           <span className="text-cyan-300">{tens * 10}</span> +{' '}
           <span className="text-amber-300">{ones}</span>
         </div>
+      </div>
+
+      {/* Direct keyboard-friendly Total slider */}
+      <div className="rounded-xl bg-slate-900/70 border border-white/10 p-3 flex flex-col sm:flex-row sm:items-center gap-3">
+        <label htmlFor="pv-total-slider" className="text-xs font-semibold text-slate-200 shrink-0">
+          Total Starberries Slider: <strong className="text-cyan-300 font-mono">{total}</strong>
+        </label>
+        <input
+          id="pv-total-slider"
+          type="range"
+          min={0}
+          max={299}
+          step={1}
+          value={total}
+          aria-label="Total Starberries Slider"
+          aria-valuetext={`${total} starberries: ${hundreds} hundreds, ${tens} tens, ${ones} ones`}
+          onChange={(e) => updateTotal(Number(e.target.value), 'Set slider')}
+          className="numina-slider flex-1"
+        />
+      </div>
+
+      {/* Accessible Live Feedback Banner */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="rounded-xl bg-slate-950/90 border border-cyan-400/25 px-3.5 py-2.5 text-xs text-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+      >
+        <span>
+          <strong className="text-cyan-300">Live Decomposition: </strong>
+          {total} = {hundreds} hundred-crate(s) ({hundreds * 100}) + {tens} ten-bundle(s) ({tens * 10}) + {ones} loose starberry(s) ({ones})
+        </span>
+        <span className="text-emerald-300 font-medium">{lastTransition}</span>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -76,7 +162,7 @@ const PlaceValueBundlerLab: React.FC = () => {
                 ))}
               </div>
             ))}
-            {hundreds === 0 && <span className="text-xs text-slate-600 italic">Reach 100 to snap 10 rods into a Crate!</span>}
+            {hundreds === 0 && <span className="text-xs text-slate-500 italic">Reach 100 to snap 10 bundles into a Crate!</span>}
           </div>
         </div>
 
@@ -96,7 +182,7 @@ const PlaceValueBundlerLab: React.FC = () => {
                 ))}
               </div>
             ))}
-            {tens === 0 && <span className="text-xs text-slate-600 italic">0 ten-bundles (placeholder 0!)</span>}
+            {tens === 0 && <span className="text-xs text-slate-500 italic">0 ten-bundles (placeholder 0!)</span>}
           </div>
         </div>
 
@@ -112,7 +198,7 @@ const PlaceValueBundlerLab: React.FC = () => {
                 className="w-6 h-6 rounded-full bg-gradient-to-br from-amber-300 to-orange-500 shadow-[0_0_10px_rgba(251,191,36,0.5)] border border-amber-100/50"
               />
             ))}
-            {ones === 0 && <span className="text-xs text-slate-600 italic">All berries bundled cleanly!</span>}
+            {ones === 0 && <span className="text-xs text-slate-500 italic">All berries bundled cleanly!</span>}
           </div>
         </div>
       </div>
@@ -513,10 +599,11 @@ const SkipCountBarGraphLab: React.FC = () => {
               <div className="flex items-center gap-2">
                 <input
                   type="range"
-                  min={2}
+                  min={1}
                   max={20}
-                  step={2}
+                  step={1}
                   value={v}
+                  aria-label={`${flavor} Votes`}
                   onChange={(e) =>
                     setBars((prev) => ({ ...prev, [flavor]: Number(e.target.value) }))
                   }
@@ -622,73 +709,434 @@ const ArrayDistributiveLab: React.FC = () => {
   );
 };
 
-// 6. G3-5 Fractions & Common Denominator Bars
-const FractionPizzaBarsLab: React.FC = () => {
+// 6. G3-5 Fractions, Equivalence & Decimal Comparison Lab
+const FractionPizzaBarsLab: React.FC<{
+  onDiscoveryUpdate?: (items: ValidatedDiscoveryState[]) => void;
+}> = ({ onDiscoveryUpdate }) => {
   const [n1, setN1] = useState(1);
-  const [d1, setD1] = useState(3);
+  const [d1, setD1] = useState(2);
   const [n2, setN2] = useState(1);
-  const [d2, setD2] = useState(4);
+  const [d2, setD2] = useState(3);
+  const [tenths, setTenths] = useState(2);
+  const [hundredths, setHundredths] = useState(25);
+  const [visualMode, setVisualMode] = useState<'bars' | 'pizza' | 'numberline'>('bars');
+  const [latchedDiscovery, setLatchedDiscovery] = useState<[boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+  ]);
 
-  const lcm = (d1 * d2) / (function g(a: number, b: number): number { return b === 0 ? a : g(b, a % b); }(d1, d2));
-  const eq1 = n1 * (lcm / d1);
-  const eq2 = n2 * (lcm / d2);
-  const sumNum = eq1 + eq2;
+  const evalData = FRACTION_LAB_MODEL.evaluate(n1, d1, n2, d2, tenths, hundredths);
+  const liveMatches = FRACTION_LAB_MODEL.checkDiscovery({ n1, d1, n2, d2, tenths, hundredths });
+
+  useEffect(() => {
+    setLatchedDiscovery((prev) => {
+      const next: [boolean, boolean, boolean] = [
+        prev[0] || liveMatches[0],
+        prev[1] || liveMatches[1],
+        prev[2] || liveMatches[2],
+      ];
+      if (next[0] !== prev[0] || next[1] !== prev[1] || next[2] !== prev[2]) {
+        return next;
+      }
+      return prev;
+    });
+  }, [liveMatches]);
+
+  useEffect(() => {
+    if (!onDiscoveryUpdate) return;
+    onDiscoveryUpdate([
+      {
+        done: latchedDiscovery[0],
+        statusText: latchedDiscovery[0]
+          ? 'Verified by your inputs: 1/2 = 2/4 (0.500)!'
+          : `Current: ${n1}/${d1} vs ${n2}/${d2} — set 1/2 and 2/4.`,
+      },
+      {
+        done: latchedDiscovery[1],
+        statusText: latchedDiscovery[1]
+          ? 'Verified by your inputs: 1/3 (4/12) + 1/4 (3/12) = 7/12!'
+          : `Current sum: ${n1}/${d1} + ${n2}/${d2} = ${evalData.sumNum}/${evalData.lcm} — set 1/3 and 1/4.`,
+      },
+      {
+        done: latchedDiscovery[2],
+        statusText: latchedDiscovery[2]
+          ? 'Verified by your inputs: 4/10 (0.40) > 35/100 (0.35)!'
+          : `Current decimals: ${tenths}/10 vs ${hundredths}/100 — set 4/10 and 35/100.`,
+      },
+    ]);
+  }, [
+    onDiscoveryUpdate,
+    latchedDiscovery,
+    n1,
+    d1,
+    n2,
+    d2,
+    tenths,
+    hundredths,
+    evalData.sumNum,
+    evalData.lcm,
+  ]);
+
+  const renderPizzaSvg = (num: number, den: number, color: string, title: string) => {
+    const r = 48;
+    return (
+      <svg viewBox="-60 -60 120 120" className="w-28 h-28 mx-auto" aria-label={title}>
+        <circle cx={0} cy={0} r={r} fill="#1e293b" stroke="#475569" strokeWidth={1.5} />
+        {Array.from({ length: den }).map((_, i) => {
+          const a0 = (i / den) * Math.PI * 2 - Math.PI / 2;
+          const a1 = ((i + 1) / den) * Math.PI * 2 - Math.PI / 2;
+          const x0 = Math.cos(a0) * r;
+          const y0 = Math.sin(a0) * r;
+          const x1 = Math.cos(a1) * r;
+          const y1 = Math.sin(a1) * r;
+          const largeArc = a1 - a0 > Math.PI ? 1 : 0;
+          const dPath = `M 0 0 L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x1.toFixed(
+            2
+          )} ${y1.toFixed(2)} Z`;
+          return (
+            <path
+              key={i}
+              d={dPath}
+              fill={i < num ? color : '#0f172a'}
+              stroke="#020617"
+              strokeWidth={1.5}
+            />
+          );
+        })}
+      </svg>
+    );
+  };
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl bg-slate-950/80 border border-cyan-400/25 p-3 space-y-2">
-          <div className="flex justify-between text-xs font-bold text-cyan-300">
-            <span>Fraction A: {n1}/{d1}</span>
-            <span>= {eq1}/{lcm}</span>
-          </div>
-          <div className="flex gap-3 text-xs">
-            <label className="flex-1">Num: <input type="range" min={1} max={d1} value={n1} onChange={(e) => setN1(Number(e.target.value))} className="numina-slider w-full" /></label>
-            <label className="flex-1">Den: <input type="range" min={2} max={8} value={d1} onChange={(e) => { const v = Number(e.target.value); setD1(v); if (n1 > v) setN1(v); }} className="numina-slider w-full" /></label>
-          </div>
-          <div className="h-8 flex rounded-lg overflow-hidden border border-white/15">
-            {Array.from({ length: d1 }).map((_, i) => (
-              <div key={i} className={`flex-1 border-r border-slate-950 ${i < n1 ? 'bg-cyan-400/80' : 'bg-slate-800'}`} />
-            ))}
-          </div>
+      {/* Visual Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10" role="group" aria-label="Fraction representation mode">
+          {(
+            [
+              { id: 'bars', label: 'Fraction Bars' },
+              { id: 'pizza', label: 'Pizza Wheels' },
+              { id: 'numberline', label: 'Number Line' },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setVisualMode(m.id);
+              }}
+              className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                visualMode === m.id
+                  ? 'bg-cyan-500/25 text-white border border-cyan-400/40'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
         </div>
 
-        <div className="rounded-xl bg-slate-950/80 border border-purple-400/25 p-3 space-y-2">
-          <div className="flex justify-between text-xs font-bold text-purple-300">
-            <span>Fraction B: {n2}/{d2}</span>
-            <span>= {eq2}/{lcm}</span>
-          </div>
-          <div className="flex gap-3 text-xs">
-            <label className="flex-1">Num: <input type="range" min={1} max={d2} value={n2} onChange={(e) => setN2(Number(e.target.value))} className="numina-slider w-full" /></label>
-            <label className="flex-1">Den: <input type="range" min={2} max={8} value={d2} onChange={(e) => { const v = Number(e.target.value); setD2(v); if (n2 > v) setN2(v); }} className="numina-slider w-full" /></label>
-          </div>
-          <div className="h-8 flex rounded-lg overflow-hidden border border-white/15">
-            {Array.from({ length: d2 }).map((_, i) => (
-              <div key={i} className={`flex-1 border-r border-slate-950 ${i < n2 ? 'bg-purple-400/80' : 'bg-slate-800'}`} />
-            ))}
-          </div>
+        <div className="flex flex-wrap gap-1.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setN1(1); setD1(2); setN2(2); setD2(4);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-white/10 cursor-pointer"
+          >
+            Preset: 1/2 = 2/4
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setN1(1); setD1(3); setN2(1); setD2(4);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-purple-200 border border-white/10 cursor-pointer"
+          >
+            Preset: 1/3 + 1/4
+          </button>
         </div>
       </div>
 
-      {/* Subdivided Common Denominator Bar */}
-      <div className="rounded-2xl bg-slate-950/85 border border-emerald-400/30 p-4 space-y-2">
-        <div className="flex items-center justify-between text-xs">
+      {/* Fraction A & Fraction B Controls */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="rounded-xl bg-slate-950/80 border border-cyan-400/25 p-3.5 space-y-3">
+          <div className="flex justify-between text-xs font-bold text-cyan-300">
+            <span>Fraction A: {n1}/{d1}</span>
+            <span>= {evalData.eq1}/{evalData.lcm} ({evalData.val1.toFixed(3)})</span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <label htmlFor="frac-a-num" className="block text-slate-300">
+              <span>Fraction A Numerator: <strong>{n1}</strong></span>
+              <input
+                id="frac-a-num"
+                type="range"
+                min={0}
+                max={d1}
+                step={1}
+                value={n1}
+                aria-label="Fraction A Numerator"
+                aria-valuetext={`${n1} of ${d1}`}
+                onChange={(e) => setN1(Number(e.target.value))}
+                className="numina-slider w-full mt-1"
+              />
+            </label>
+            <label htmlFor="frac-a-den" className="block text-slate-300">
+              <span>Fraction A Denominator: <strong>{d1}</strong></span>
+              <input
+                id="frac-a-den"
+                type="range"
+                min={2}
+                max={12}
+                step={1}
+                value={d1}
+                aria-label="Fraction A Denominator"
+                aria-valuetext={`Denominator ${d1}`}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setD1(v);
+                  if (n1 > v) setN1(v);
+                }}
+                className="numina-slider w-full mt-1"
+              />
+            </label>
+          </div>
+          {visualMode === 'pizza' ? (
+            renderPizzaSvg(n1, d1, '#22d3ee', `Fraction A pizza ${n1} of ${d1}`)
+          ) : (
+            <div className="h-8 flex rounded-lg overflow-hidden border border-white/15">
+              {Array.from({ length: d1 }).map((_, i) => (
+                <div
+                  key={i}
+                  className={`flex-1 border-r border-slate-950 ${
+                    i < n1 ? 'bg-cyan-400/80' : 'bg-slate-800'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="rounded-xl bg-slate-950/80 border border-purple-400/25 p-3.5 space-y-3">
+          <div className="flex justify-between text-xs font-bold text-purple-300">
+            <span>Fraction B: {n2}/{d2}</span>
+            <span>= {evalData.eq2}/{evalData.lcm} ({evalData.val2.toFixed(3)})</span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <label htmlFor="frac-b-num" className="block text-slate-300">
+              <span>Fraction B Numerator: <strong>{n2}</strong></span>
+              <input
+                id="frac-b-num"
+                type="range"
+                min={0}
+                max={d2}
+                step={1}
+                value={n2}
+                aria-label="Fraction B Numerator"
+                aria-valuetext={`${n2} of ${d2}`}
+                onChange={(e) => setN2(Number(e.target.value))}
+                className="numina-slider w-full mt-1"
+              />
+            </label>
+            <label htmlFor="frac-b-den" className="block text-slate-300">
+              <span>Fraction B Denominator: <strong>{d2}</strong></span>
+              <input
+                id="frac-b-den"
+                type="range"
+                min={2}
+                max={12}
+                step={1}
+                value={d2}
+                aria-label="Fraction B Denominator"
+                aria-valuetext={`Denominator ${d2}`}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setD2(v);
+                  if (n2 > v) setN2(v);
+                }}
+                className="numina-slider w-full mt-1"
+              />
+            </label>
+          </div>
+          {visualMode === 'pizza' ? (
+            renderPizzaSvg(n2, d2, '#c084fc', `Fraction B pizza ${n2} of ${d2}`)
+          ) : (
+            <div className="h-8 flex rounded-lg overflow-hidden border border-white/15">
+              {Array.from({ length: d2 }).map((_, i) => (
+                <div
+                  key={i}
+                  className={`flex-1 border-r border-slate-950 ${
+                    i < n2 ? 'bg-purple-400/80' : 'bg-slate-800'
+                  }`}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Number Line View when selected */}
+      {visualMode === 'numberline' && (
+        <div className="rounded-2xl bg-slate-950/85 border border-cyan-400/25 p-4">
+          <div className="text-xs font-bold text-cyan-300 mb-2">
+            Number Line Comparison [0 to 1] (Common Subdivisions: {evalData.lcm}ths)
+          </div>
+          <svg viewBox="0 0 600 95" className="w-full h-24">
+            <line x1={30} y1={50} x2={570} y2={50} stroke="#475569" strokeWidth={2.5} />
+            {Array.from({ length: evalData.lcm + 1 }).map((_, i) => {
+              const x = 30 + (i / evalData.lcm) * 540;
+              return (
+                <line key={i} x1={x} y1={43} x2={x} y2={57} stroke="#64748b" strokeWidth={1.2} />
+              );
+            })}
+            <circle cx={30 + evalData.val1 * 540} cy={35} r={6} fill="#22d3ee" />
+            <text x={30 + evalData.val1 * 540} y={20} textAnchor="middle" fill="#22d3ee" fontSize={11} fontWeight="bold">
+              A: {n1}/{d1}
+            </text>
+            <circle cx={30 + evalData.val2 * 540} cy={65} r={6} fill="#c084fc" />
+            <text x={30 + evalData.val2 * 540} y={86} textAnchor="middle" fill="#c084fc" fontSize={11} fontWeight="bold">
+              B: {n2}/{d2}
+            </text>
+          </svg>
+        </div>
+      )}
+
+      {/* Equivalence & Common Denominator Sum Status */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="rounded-2xl bg-slate-950/85 border border-emerald-400/30 p-4 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-bold text-emerald-300">
-            Subdivided into Identical {lcm}ths (Common Unit)
+            {evalData.areEquivalent
+              ? `Equivalent Fractions! ${n1}/${d1} = ${n2}/${d2} (both = ${evalData.eq1}/${evalData.lcm})`
+              : `Compare: ${n1}/${d1} ${evalData.comparisonSymbol} ${n2}/${d2} (${evalData.eq1}/${evalData.lcm} vs ${evalData.eq2}/${evalData.lcm})`}
           </span>
           <span className="font-mono text-sm font-bold text-white">
-            {n1}/{d1} + {n2}/{d2} = {sumNum}/{lcm} ({(sumNum / lcm).toFixed(3)})
+            Sum: {n1}/{d1} + {n2}/{d2} = {evalData.sumNum}/{evalData.lcm}
+            {evalData.simplifiedSumDen !== evalData.lcm
+              ? ` (= ${evalData.simplifiedSumNum}/${evalData.simplifiedSumDen})`
+              : ''}
           </span>
         </div>
-        <div className="h-10 flex rounded-xl overflow-hidden border border-white/15">
-          {Array.from({ length: Math.max(lcm, sumNum) }).map((_, i) => (
+        <div className="h-9 flex rounded-xl overflow-hidden border border-white/15">
+          {Array.from({ length: Math.max(evalData.lcm, evalData.sumNum) }).map((_, i) => (
             <div
               key={i}
               className={`flex-1 border-r border-slate-950 ${
-                i < eq1 ? 'bg-cyan-400/85' : i < sumNum ? 'bg-purple-400/85' : 'bg-slate-800'
+                i < evalData.eq1
+                  ? 'bg-cyan-400/85'
+                  : i < evalData.sumNum
+                  ? 'bg-purple-400/85'
+                  : 'bg-slate-800'
               }`}
             />
           ))}
+        </div>
+      </div>
+
+      {/* Manipulable Decimal-Fraction Comparison Model */}
+      <div className="rounded-2xl bg-slate-950/90 border border-amber-400/30 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold text-amber-300">
+              Decimal-Fraction Comparison Workbench (Tenths vs. Hundredths)
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Compare base-10 fractions like 4/10 (0.40) vs 35/100 (0.35) side by side on a 100-square grid.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.playClick();
+              setTenths(4);
+              setHundredths(35);
+            }}
+            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/30 text-[11px] font-semibold cursor-pointer"
+          >
+            Preset: 0.4 vs 0.35
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2 rounded-xl bg-slate-900/75 p-3 border border-white/10">
+            <label htmlFor="decimal-tenths-slider" className="block text-xs text-slate-200">
+              Decimal Tenths Numerator (out of 10):{' '}
+              <strong className="text-cyan-300 font-mono">
+                {tenths}/10 = {evalData.tenthsValue.toFixed(2)} ({evalData.tenthsAsHundredths}/100)
+              </strong>
+              <input
+                id="decimal-tenths-slider"
+                type="range"
+                min={0}
+                max={10}
+                step={1}
+                value={tenths}
+                aria-label="Decimal Tenths Numerator"
+                aria-valuetext={`${tenths} tenths equals ${evalData.tenthsValue.toFixed(2)}`}
+                onChange={(e) => setTenths(Number(e.target.value))}
+                className="numina-slider w-full mt-1.5"
+              />
+            </label>
+            <div className="grid grid-cols-10 gap-1 h-7">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <div
+                  key={i}
+                  className={`rounded-sm border border-slate-950 ${
+                    i < tenths ? 'bg-cyan-400/85' : 'bg-slate-800'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-xl bg-slate-900/75 p-3 border border-white/10">
+            <label htmlFor="decimal-hundredths-slider" className="block text-xs text-slate-200">
+              Decimal Hundredths Numerator (out of 100):{' '}
+              <strong className="text-amber-300 font-mono">
+                {hundredths}/100 = {evalData.hundredthsValue.toFixed(2)}
+              </strong>
+              <input
+                id="decimal-hundredths-slider"
+                type="range"
+                min={0}
+                max={100}
+                step={1}
+                value={hundredths}
+                aria-label="Decimal Hundredths Numerator"
+                aria-valuetext={`${hundredths} hundredths equals ${evalData.hundredthsValue.toFixed(2)}`}
+                onChange={(e) => setHundredths(Number(e.target.value))}
+                className="numina-slider w-full mt-1.5"
+              />
+            </label>
+            <div className="grid grid-cols-10 gap-0.5 max-w-[160px]">
+              {Array.from({ length: 100 }).map((_, i) => (
+                <div
+                  key={i}
+                  className={`w-3 h-2.5 rounded-[1px] ${
+                    i < hundredths ? 'bg-amber-400/85' : 'bg-slate-800'
+                  }`}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="text-xs font-mono text-center text-emerald-300 font-bold" role="status" aria-live="polite">
+          {tenths}/10 ({evalData.tenthsValue.toFixed(2)} = {evalData.tenthsAsHundredths}/100){' '}
+          {evalData.decimalComparisonSymbol}{' '}
+          {hundredths}/100 ({evalData.hundredthsValue.toFixed(2)})
+          {evalData.decimalDiffHundredths > 0
+            ? ` — difference of ${evalData.decimalDiffHundredths}/100 (${(
+                evalData.decimalDiffHundredths / 100
+              ).toFixed(2)})`
+            : ' — exact match!'}
         </div>
       </div>
     </div>
@@ -756,11 +1204,11 @@ const PerimeterAreaExplorerLab: React.FC = () => {
         <div className="flex gap-3 text-xs">
           <label className="flex-1 text-slate-300">
             Width: {w}
-            <input type="range" min={2} max={10} value={w} onChange={(e) => setW(Number(e.target.value))} className="numina-slider w-full" />
+            <input type="range" min={1} max={10} value={w} onChange={(e) => setW(Number(e.target.value))} className="numina-slider w-full" />
           </label>
           <label className="flex-1 text-slate-300">
             Height: {h}
-            <input type="range" min={2} max={7} value={h} onChange={(e) => setH(Number(e.target.value))} className="numina-slider w-full" />
+            <input type="range" min={1} max={10} value={h} onChange={(e) => setH(Number(e.target.value))} className="numina-slider w-full" />
           </label>
         </div>
         <div className="flex justify-between text-xs font-mono">
@@ -889,8 +1337,9 @@ const PrimeFactorGearsLab: React.FC = () => {
         <input
           type="range"
           min={2}
-          max={36}
+          max={60}
           value={num}
+          aria-label="Inspect number for factors and primes"
           onChange={(e) => setNum(Number(e.target.value))}
           className="numina-slider w-full"
         />

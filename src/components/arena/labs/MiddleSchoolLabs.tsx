@@ -500,11 +500,11 @@ const PythagorasDissectionLab: React.FC = () => {
       <div className="space-y-3 text-xs">
         <label className="block text-cyan-300">
           Leg a: <strong>{a}</strong> (a² = {a * a})
-          <input type="range" min={2} max={6} step={1} value={a} onChange={(e) => setA(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input type="range" min={2} max={12} step={1} value={a} onChange={(e) => setA(Number(e.target.value))} className="numina-slider w-full mt-1" />
         </label>
         <label className="block text-purple-300">
           Leg b: <strong>{b}</strong> (b² = {b * b})
-          <input type="range" min={2} max={6} step={1} value={b} onChange={(e) => setB(Number(e.target.value))} className="numina-slider w-full mt-1" />
+          <input type="range" min={2} max={12} step={1} value={b} onChange={(e) => setB(Number(e.target.value))} className="numina-slider w-full mt-1" />
         </label>
         <label className="block text-amber-300">
           Visual Proof Slide ({morph}%): <strong>c² ↔ a² + b²</strong>

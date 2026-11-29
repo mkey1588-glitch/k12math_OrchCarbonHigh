@@ -17,7 +17,7 @@ import {
   getPrereqEdges,
   getUnlockEdges,
   getCrossBridgeEdges,
-  isNodeUnlocked,
+  getTopicAccess,
 } from '../../data/dependencyEdges';
 import { MathNode, NodeProgress, RealmId } from '../../types/curriculum';
 import { soundEngine } from '../../audio/soundEngine';
@@ -77,7 +77,12 @@ export const ConstellationAtlas3D: React.FC<ConstellationAtlas3DProps> = ({
     studio3dDone: false,
     questDone: false,
   };
-  const selectedUnlocked = isNodeUnlocked(selectedNode.id, progressMap, explorerMode);
+  const selectedAccess = getTopicAccess(selectedNode.id, progressMap, explorerMode, NODE_BY_ID);
+  const selectedUnlocked = selectedAccess.unlocked;
+  const nextActionableNode = selectedAccess.nextActionablePrereqId
+    ? NODE_BY_ID[selectedAccess.nextActionablePrereqId]
+    : null;
+  const selectedIdx = ALL_NODES.findIndex((n) => n.id === selectedNode.id);
   const prereqs = useMemo(() => getPrereqEdges(selectedNode.id), [selectedNode.id]);
   const unlocks = useMemo(() => getUnlockEdges(selectedNode.id), [selectedNode.id]);
   const bridges = useMemo(() => getCrossBridgeEdges(selectedNode.id), [selectedNode.id]);
@@ -210,7 +215,7 @@ export const ConstellationAtlas3D: React.FC<ConstellationAtlas3DProps> = ({
       const strandColor = STRANDS[n.strand].colorHex;
       const realmColor = REALMS[n.realmId].accentHex;
       const prog = progressMap[n.id];
-      const unlocked = isNodeUnlocked(n.id, progressMap, explorerMode);
+      const unlocked = getTopicAccess(n.id, progressMap, explorerMode, NODE_BY_ID).unlocked;
 
       let geo: THREE.BufferGeometry;
       if (n.strand === 'number') geo = new THREE.SphereGeometry(0.82, 24, 24);
@@ -446,72 +451,121 @@ export const ConstellationAtlas3D: React.FC<ConstellationAtlas3DProps> = ({
   const hoveredNode = hoveredId ? NODE_BY_ID[hoveredId] : null;
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] min-h-[600px] overflow-hidden cosmic-bg">
-      {/* 3D WebGL Canvas */}
-      {webglError ? (
-        <div className="flex items-center justify-center h-full p-8 text-center">
-          <div className="glass-panel rounded-2xl p-6 max-w-md">
-            <p className="text-amber-300 font-semibold mb-2">3D Cosmos Fallback</p>
-            <p className="text-sm text-slate-300">{webglError}</p>
-          </div>
-        </div>
-      ) : (
-        <div ref={mountRef} className="w-full h-full" />
-      )}
-
-      {/* Top-left Hover Badge & Controls Hint */}
-      <div className="absolute top-4 left-4 z-20 flex flex-col gap-2 pointer-events-none">
-        <div className="glass-panel rounded-xl px-3.5 py-2 text-xs text-slate-300 flex items-center gap-2 pointer-events-auto">
-          <Compass className="w-4 h-4 text-cyan-300 shrink-0" />
-          <span>Drag to orbit • Scroll to zoom • Click any planet to inspect dependencies</span>
-        </div>
-        {hoveredNode && (
-          <div className="glass-panel rounded-xl px-3.5 py-2 border border-cyan-400/40 text-xs max-w-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-white">{hoveredNode.title}</span>
-              <span className="text-cyan-300 font-mono">{hoveredNode.grades}</span>
+    <div className="relative w-full min-h-[calc(100vh-64px)] lg:h-[calc(100vh-64px)] lg:overflow-hidden cosmic-bg flex flex-col lg:block">
+      {/* 3D WebGL Canvas Stage */}
+      <div className="relative w-full h-[360px] sm:h-[440px] lg:h-full">
+        {webglError ? (
+          <div className="flex items-center justify-center h-full p-8 text-center">
+            <div className="glass-panel rounded-2xl p-6 max-w-md space-y-2">
+              <p className="text-amber-300 font-semibold">3D Cosmos Fallback</p>
+              <p className="text-sm text-slate-300">{webglError}</p>
             </div>
-            <p className="text-slate-400 mt-0.5">{hoveredNode.subtitle}</p>
           </div>
+        ) : (
+          <div ref={mountRef} className="w-full h-full" />
         )}
+
+        {/* Top-left Hover Badge & Keyboard Topic Selector */}
+        <div className="absolute top-3 left-3 right-3 lg:right-auto z-20 flex flex-col gap-2 pointer-events-none">
+          <div className="glass-panel rounded-xl px-3 py-2 text-xs text-slate-300 flex flex-wrap items-center gap-2 pointer-events-auto max-w-full lg:max-w-xl">
+            <Compass className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span className="hidden sm:inline">Drag to orbit • Scroll to zoom •</span>
+            <div className="flex items-center gap-1.5 flex-1 min-w-[200px]">
+              <button
+                type="button"
+                aria-label="Previous topic in Cosmos"
+                onClick={() => {
+                  const prev = ALL_NODES[(selectedIdx - 1 + ALL_NODES.length) % ALL_NODES.length];
+                  soundEngine.playSelectNode();
+                  onSelectNode(prev.id);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs cursor-pointer"
+              >
+                Prev
+              </button>
+              <select
+                aria-label="Select topic in 3D Cosmos"
+                value={selectedNode.id}
+                onChange={(e) => {
+                  soundEngine.playSelectNode();
+                  onSelectNode(e.target.value);
+                }}
+                className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-900 border border-white/15 text-xs text-white cursor-pointer"
+              >
+                {ALL_NODES.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.grades}: {n.title}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                aria-label="Next topic in Cosmos"
+                onClick={() => {
+                  const next = ALL_NODES[(selectedIdx + 1) % ALL_NODES.length];
+                  soundEngine.playSelectNode();
+                  onSelectNode(next.id);
+                }}
+                className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs cursor-pointer"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+
+          {hoveredNode && (
+            <div className="glass-panel rounded-xl px-3.5 py-2 border border-cyan-400/40 text-xs max-w-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-white">{hoveredNode.title}</span>
+                <span className="text-cyan-300 font-mono">{hoveredNode.grades}</span>
+              </div>
+              <p className="text-slate-400 mt-0.5">{hoveredNode.subtitle}</p>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom-left Realm Camera Dock */}
+        <div className="absolute bottom-3 left-3 right-3 lg:right-auto z-20 flex flex-wrap items-center gap-1.5 glass-panel p-2 rounded-2xl lg:max-w-xl">
+          <button
+            type="button"
+            onClick={() => focusOnRealm('all')}
+            className={`px-2.5 py-1 rounded-xl text-xs font-medium flex items-center gap-1 transition cursor-pointer ${
+              focusRealm === 'all'
+                ? 'bg-cyan-500/25 text-white border border-cyan-400/40'
+                : 'text-slate-300 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>All Cosmos</span>
+          </button>
+          {REALM_ORDER.map((rId) => {
+            const r = REALMS[rId];
+            return (
+              <button
+                key={rId}
+                type="button"
+                onClick={() => focusOnRealm(rId)}
+                className={`px-2.5 py-1 rounded-xl text-xs font-medium transition cursor-pointer border ${
+                  focusRealm === rId
+                    ? r.badgeClass
+                    : 'border-transparent text-slate-300 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {r.grades}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Bottom-left Realm Camera Dock */}
-      <div className="absolute bottom-4 left-4 z-20 flex flex-wrap items-center gap-1.5 glass-panel p-2 rounded-2xl max-w-xl">
-        <button
-          type="button"
-          onClick={() => focusOnRealm('all')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
-            focusRealm === 'all'
-              ? 'bg-cyan-500/25 text-white border border-cyan-400/40'
-              : 'text-slate-300 hover:text-white hover:bg-white/5'
-          }`}
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>All Cosmos</span>
-        </button>
-        {REALM_ORDER.map((rId) => {
-          const r = REALMS[rId];
-          return (
-            <button
-              key={rId}
-              type="button"
-              onClick={() => focusOnRealm(rId)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium transition cursor-pointer border ${
-                focusRealm === rId
-                  ? r.badgeClass
-                  : 'border-transparent text-slate-300 hover:text-white hover:bg-white/5'
-              }`}
-            >
-              {r.grades} • {r.name}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Right Floating Selected Node Briefing Card */}
-      <aside className="absolute top-4 right-4 bottom-4 z-20 w-[340px] sm:w-[380px] max-w-[calc(100vw-2rem)] pointer-events-none flex flex-col justify-between">
-        <div className="glass-panel rounded-3xl p-5 pointer-events-auto overflow-y-auto max-h-full flex flex-col gap-4 border border-white/15">
+      {/* Selected Node Briefing Card (stacked below canvas on mobile, floating right on desktop) */}
+      <aside className="p-3 lg:p-0 lg:absolute lg:top-4 lg:right-4 lg:bottom-4 z-20 w-full lg:w-[380px] pointer-events-none flex flex-col justify-between">
+        <div className="glass-panel rounded-3xl p-5 pointer-events-auto overflow-y-auto lg:max-h-full flex flex-col gap-4 border border-white/15">
+          {/* Synchronized Cosmos Status for Screen Readers / Keyboard */}
+          <div className="sr-only" role="status" aria-live="polite">
+            Selected 3D Constellation node: {selectedNode.title} ({selectedNode.grades}, {realmMeta.name}).{' '}
+            {selectedUnlocked ? 'Unlocked.' : `Locked in Campaign Mode. Next prerequisite: ${nextActionableNode?.title ?? 'none'}.`}
+          </div>
           <div>
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${realmMeta.badgeClass}`}>
@@ -626,32 +680,40 @@ export const ConstellationAtlas3D: React.FC<ConstellationAtlas3DProps> = ({
 
           {/* Action Buttons */}
           <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
-            <button
-              type="button"
-              disabled={!selectedUnlocked}
-              onClick={() => {
-                soundEngine.playMasteryFanfare();
-                onEnterArena(selectedNode.id);
-              }}
-              className={`w-full py-2.5 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer ${
-                selectedUnlocked
-                  ? 'bg-gradient-to-r from-cyan-500 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white shadow-[0_0_24px_rgba(34,211,238,0.35)]'
-                  : 'bg-slate-800 text-slate-400 border border-white/10 cursor-not-allowed'
-              }`}
-            >
-              {selectedUnlocked ? (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  <span>Enter 4D Mission Arena</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              ) : (
-                <>
-                  <Lock className="w-4 h-4" />
-                  <span>Master Prerequisites (or enable Free Explore)</span>
-                </>
-              )}
-            </button>
+            {selectedUnlocked ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playMasteryFanfare();
+                  onEnterArena(selectedNode.id);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 transition cursor-pointer bg-gradient-to-r from-cyan-500 to-purple-600 hover:from-cyan-400 hover:to-purple-500 text-white shadow-[0_0_24px_rgba(34,211,238,0.35)]"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Enter 4D Mission Arena</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <div className="w-full py-2 px-3 rounded-xl bg-slate-800/90 text-amber-300 border border-amber-400/30 text-xs font-medium flex items-center justify-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Locked in Campaign Mode</span>
+                </div>
+                {nextActionableNode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playSelectNode();
+                      onEnterArena(nextActionableNode.id);
+                    }}
+                    className="w-full py-2.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>Start Next Prerequisite: {nextActionableNode.title}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                )}
+              </div>
+            )}
 
             <button
               type="button"

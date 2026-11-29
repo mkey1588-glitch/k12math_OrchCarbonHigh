@@ -1,4 +1,4 @@
-import { DependencyEdge, NodeProgress } from '../types/curriculum';
+import { DependencyEdge, NodeProgress, TopicAccessResult } from '../types/curriculum';
 
 export const DEPENDENCY_EDGES: DependencyEdge[] = [
   // ========================
@@ -539,20 +539,85 @@ export function getDescendants(nodeId: string): string[] {
   return Array.from(visited);
 }
 
+export function hasMathematicalEvidence(p?: NodeProgress): boolean {
+  if (!p) return false;
+  return Boolean((p.questDone || (p.arcadeStars ?? 0) >= 1) && p.stars >= 1);
+}
+
+/**
+ * Single source of truth for topic access across Atlas, 3D Cosmos, Dependency Map,
+ * in-lesson bridges, and reload/URL restoration.
+ */
+export function getTopicAccess(
+  nodeId: string,
+  progressMap: Record<string, NodeProgress>,
+  explorerMode: boolean,
+  nodeOrderMap?: Record<string, { dagCol: number; dagRow: number }>
+): TopicAccessResult {
+  const mastered = hasMathematicalEvidence(progressMap[nodeId]);
+  if (explorerMode) {
+    return {
+      unlocked: true,
+      mastered,
+      missingDirectPrereqIds: [],
+      nextActionablePrereqId: null,
+    };
+  }
+
+  const prereqs = getPrereqEdges(nodeId);
+  const missingDirectPrereqIds = prereqs
+    .map((e) => e.from)
+    .filter((id) => !hasMathematicalEvidence(progressMap[id]));
+
+  if (missingDirectPrereqIds.length === 0) {
+    return {
+      unlocked: true,
+      mastered,
+      missingDirectPrereqIds: [],
+      nextActionablePrereqId: null,
+    };
+  }
+
+  const directSet = new Set(missingDirectPrereqIds);
+  const candidates = Array.from(new Set([...missingDirectPrereqIds, ...getAncestors(nodeId)])).filter(
+    (id) => !hasMathematicalEvidence(progressMap[id])
+  );
+
+  // Actionable prerequisites are unmastered ancestors whose own direct prerequisites ARE mastered
+  const actionable = candidates.filter((id) =>
+    getPrereqEdges(id).every((e) => hasMathematicalEvidence(progressMap[e.from]))
+  );
+
+  const pool = actionable.length > 0 ? actionable : missingDirectPrereqIds;
+  pool.sort((a, b) => {
+    const aDirect = directSet.has(a) ? 0 : 1;
+    const bDirect = directSet.has(b) ? 0 : 1;
+    if (aDirect !== bDirect) return aDirect - bDirect;
+    if (nodeOrderMap) {
+      const na = nodeOrderMap[a];
+      const nb = nodeOrderMap[b];
+      if (na && nb) {
+        if (na.dagCol !== nb.dagCol) return na.dagCol - nb.dagCol;
+        if (na.dagRow !== nb.dagRow) return na.dagRow - nb.dagRow;
+      }
+    }
+    return a.localeCompare(b);
+  });
+
+  return {
+    unlocked: false,
+    mastered,
+    missingDirectPrereqIds,
+    nextActionablePrereqId: pool[0] ?? null,
+  };
+}
+
 export function isNodeUnlocked(
   nodeId: string,
   progressMap: Record<string, NodeProgress>,
   explorerMode: boolean
 ): boolean {
-  if (explorerMode) return true;
-  const prereqs = getPrereqEdges(nodeId);
-  if (prereqs.length === 0) return true;
-  return prereqs.every((edge) => {
-    const p = progressMap[edge.from];
-    if (!p) return false;
-    const dimsDone = [p.learnDone, p.lab2dDone, p.studio3dDone, p.questDone].filter(Boolean).length;
-    return p.stars >= 1 || dimsDone >= 2;
-  });
+  return getTopicAccess(nodeId, progressMap, explorerMode).unlocked;
 }
 
 /** Validates that prerequisite edges form a strict cycle-free DAG and all node IDs exist. */

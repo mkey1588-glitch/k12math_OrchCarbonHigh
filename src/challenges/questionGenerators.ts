@@ -1,4 +1,5 @@
 import { ChallengeQuestion } from '../types/curriculum';
+import { INTEGRATION_MODEL } from '../data/mathModels';
 
 function randInt(min: number, max: number): number {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -11,8 +12,13 @@ function makeChoices(correct: string, distractors: string[]): { choices: string[
     if (unique.size === 4) break;
   }
   let pad = 1;
+  const numericMatch = /^-?\d+(?:\.\d+)?$/.test(correct.trim());
   while (unique.size < 4) {
-    unique.add(`${correct} (var ${pad++})`);
+    const candidate = numericMatch
+      ? `${Number(correct) + (pad % 2 === 0 ? -pad : pad)}`
+      : `${correct} (alt ${pad})`;
+    if (!unique.has(candidate)) unique.add(candidate);
+    pad++;
   }
   const arr = Array.from(unique);
   // Deterministic-safe Fisher-Yates shuffle
@@ -44,7 +50,8 @@ export function generateChallengeQuestion(nodeId: string, tier: 1 | 2 | 3): Chal
     case 'k2-counting-place-value': {
       if (tier === 1) {
         const tens = randInt(2, 6);
-        const ones = randInt(1, 9);
+        let ones = randInt(1, 9);
+        if (ones === tens) ones = (ones % 9) + 1;
         const ans = tens * 10 + ones;
         const { choices, correctIndex } = makeChoices(`${ans}`, [
           `${tens + ones}`,
@@ -1239,49 +1246,47 @@ export function generateChallengeQuestion(nodeId: string, tier: 1 | 2 | 3): Chal
     case 'g912-integrals-ftc':
     default: {
       if (tier === 1) {
-        const b = randInt(2, 6);
-        const ans = b * b;
-        const { choices, correctIndex } = makeChoices(`${ans}`, [`${2 * b}`, `${b * b * 2}`, `${b}`]);
+        const exact3 = INTEGRATION_MODEL.exactIntegral(3, 0);
+        const { choices, correctIndex } = makeChoices(`${exact3}`, ['3.15', '3.65', '5.15']);
         return {
           id: qId,
           nodeId,
           tier,
-          prompt: `A rover moves at speed v(t) = 2t m/s. Compute the Definite Integral ∫₀^${b} 2t dt (total distance traveled):`,
+          prompt: `Use the Fundamental Theorem of Calculus to compute the exact integral ∫₀³ (0.35x² + 0.5) dx:`,
           choices,
           correctIndex,
-          visualHint: `Antiderivative of 2t is t². Evaluate [t²] from 0 to ${b} (or find the triangle area)!`,
-          explanation: `F(${b}) − F(0) = ${b}² − 0 = ${ans} meters.`,
+          visualHint: `Antiderivative is ${INTEGRATION_MODEL.antiderivativeText}. Evaluate F(3) − F(0)!`,
+          explanation: `F(3) = (0.35/3)(27) + 0.5(3) = 3.15 + 1.50 = ${exact3}.`,
         };
       }
       if (tier === 2) {
-        const b = 3;
-        const ans = 9;
-        const { choices, correctIndex } = makeChoices(`${ans}`, ['27', '6', '4.5']);
+        const exact6 = INTEGRATION_MODEL.exactIntegral(6, 0);
+        const { choices, correctIndex } = makeChoices(`${exact6}`, ['25.2', '18.6', '31.5']);
         return {
           id: qId,
           nodeId,
           tier,
-          prompt: `Use the Fundamental Theorem of Calculus to find exact area under y = x² from x = 0 to x = ${b}: ∫₀³ x² dx`,
+          prompt: `On f(x) = 0.35x² + 0.5, what is the exact definite integral ∫₀⁶ (0.35x² + 0.5) dx?`,
           choices,
           correctIndex,
-          visualHint: `Antiderivative of x² is x³/3. Compute 3³/3 − 0!`,
-          explanation: `3³/3 = 27/3 = 9 exact square units.`,
+          visualHint: `Evaluate F(6) = (0.35/3)(6³) + 0.5(6) = (0.35 × 72) + 3.0!`,
+          explanation: `25.2 + 3.0 = ${exact6}. Meanwhile Left Sum < ${exact6} < Right Sum because f(x) is increasing.`,
         };
       }
-      const { choices, correctIndex } = makeChoices('f(x) (Area growth rate = Curve height!)', [
-        'f′(x)',
+      const { choices, correctIndex } = makeChoices('0.35x² + 0.5 (Area growth rate = Curve height!)', [
+        '0.70x',
         '0',
-        'x · f(x)',
+        '(0.35/3)x³ + 0.5x',
       ]);
       return {
         id: qId,
         nodeId,
         tier,
-        prompt: `By the Fundamental Theorem of Calculus, what is d/dx [ ∫ₐˣ f(t) dt ]?`,
+        prompt: `By the Fundamental Theorem of Calculus, what is d/dx [ ∫₀ˣ (0.35t² + 0.5) dt ]?`,
         choices,
         correctIndex,
-        visualHint: `Adding a thin strip of width dx and height f(x) adds ΔA ≈ f(x)·dx!`,
-        explanation: `Differentiation undoes integration cleanly: d/dx ∫ₐˣ f(t) dt = f(x)!`,
+        visualHint: `Adding a thin strip of width dx and height f(x) = 0.35x² + 0.5 adds ΔA ≈ f(x)·dx!`,
+        explanation: `Differentiation undoes integration cleanly: d/dx ∫₀ˣ (0.35t² + 0.5) dt = 0.35x² + 0.5!`,
       };
     }
   }

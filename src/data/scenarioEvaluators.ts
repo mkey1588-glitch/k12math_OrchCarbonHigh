@@ -1,4 +1,5 @@
 import { ScenarioEvaluation } from '../types/curriculum';
+import { INTEGRATION_MODEL } from './mathModels';
 
 function gcd(a: number, b: number): number {
   let x = Math.abs(Math.round(a));
@@ -327,16 +328,17 @@ export function evaluateScenarioWidget(
         visualRatio: Math.min(1, vol / 128),
       };
     }
-    case 'solar_integral': {
-      const peak = vals.peakKw ?? 6;
-      const hrs = vals.hours ?? 12;
-      // Integral of peak * sin(pi * t / hrs) from 0 to hrs = 2 * peak * hrs / pi
-      const kwh = (2 * peak * hrs) / Math.PI;
+    case 'shared_integral_model': {
+      const b = vals.b ?? 3;
+      const n = vals.n ?? 6;
+      const exact = INTEGRATION_MODEL.exactIntegral(b, 0);
+      const mid = INTEGRATION_MODEL.approximateIntegral(b, n, 'mid', 0);
+      const trap = INTEGRATION_MODEL.approximateIntegral(b, n, 'trapezoid', 0);
       return {
-        primaryResult: `${kwh.toFixed(2)} kWh harvested`,
-        breakdown: `Integrating ${peak}·sin(πt/${hrs}) from t=0 to ${hrs} yields 2×${peak}×${hrs}/π = ${kwh.toFixed(2)} kWh!`,
-        mathConnection: `Average power = 2/π ≈ 63.7% of peak across the daylight curve.`,
-        visualRatio: Math.min(1, kwh / 120),
+        primaryResult: `${exact.toFixed(2)} exact`,
+        breakdown: `Over [0, ${b}] with n = ${n}: Midpoint = ${mid.toFixed(3)}, Trapezoid = ${trap.toFixed(3)}, Exact FTC = ${exact.toFixed(3)}.`,
+        mathConnection: `${INTEGRATION_MODEL.formulaText} ⇒ ${INTEGRATION_MODEL.antiderivativeText}`,
+        visualRatio: Math.min(1, exact / 28.2),
       };
     }
     default:
@@ -510,20 +512,10 @@ export function evaluateTactileQuest(
     }
     case 'deriv_10t':
       return 10 * (vals.t ?? 0);
-    case 'int_2t_to_b':
-      return Math.pow(vals.b ?? 1, 2);
-    case 'int_x2_to_b':
-      return Number((Math.pow(vals.b ?? 1, 3) / 3).toFixed(2));
-    case 'riemann_right_x2': {
-      const n = Math.max(1, Math.round(vals.n ?? 4));
-      const dx = 2 / n;
-      let sum = 0;
-      for (let i = 1; i <= n; i++) {
-        const x = i * dx;
-        sum += x * x * dx;
-      }
-      return Number(sum.toFixed(2));
-    }
+    case 'int_shared_to_b':
+      return Number(INTEGRATION_MODEL.exactIntegral(vals.b ?? 1.5, 0).toFixed(2));
+    case 'riemann_left_shared_3':
+      return Number(INTEGRATION_MODEL.approximateIntegral(3, vals.n ?? 6, 'left', 0).toFixed(2));
     default:
       return 0;
   }
