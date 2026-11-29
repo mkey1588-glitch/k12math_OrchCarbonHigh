@@ -1,0 +1,266 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  FlaskConical,
+  Box,
+  Gamepad2,
+  GitBranch,
+  Star,
+  CheckCircle2,
+  Sprout,
+  Wrench,
+  Telescope,
+} from 'lucide-react';
+import {
+  ArenaDimension,
+  CognitiveDepth,
+  MathNode,
+  NodeProgress,
+} from '../../types/curriculum';
+import { REALMS, STRANDS } from '../../data/realmsAndStrands';
+import { getPrereqEdges } from '../../data/dependencyEdges';
+import { LearnLensesPanel } from './LearnLensesPanel';
+import { Lab2DPanel } from './Lab2DPanel';
+import { Math3DStudio } from './Math3DStudio';
+import { GameChallengePanel } from './GameChallengePanel';
+import { DependencyDrawer } from './DependencyDrawer';
+import { soundEngine } from '../../audio/soundEngine';
+
+interface ConceptArenaProps {
+  node: MathNode;
+  progress: NodeProgress;
+  progressMap: Record<string, NodeProgress>;
+  cognitiveDepth: CognitiveDepth;
+  onChangeDepth: (depth: CognitiveDepth) => void;
+  zenMode: boolean;
+  onToggleZenMode: () => void;
+  historyStack: string[];
+  onBackToMap: () => void;
+  onBackHistory: () => void;
+  onTeleportNode: (nodeId: string) => void;
+  onMarkDimensionDone: (dim: 'learnDone' | 'lab2dDone' | 'studio3dDone' | 'questDone', xpGain?: number) => void;
+  onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3, xpGain: number) => void;
+}
+
+export const ConceptArena: React.FC<ConceptArenaProps> = ({
+  node,
+  progress,
+  progressMap,
+  cognitiveDepth,
+  onChangeDepth,
+  zenMode,
+  onToggleZenMode,
+  historyStack,
+  onBackToMap,
+  onBackHistory,
+  onTeleportNode,
+  onMarkDimensionDone,
+  onArcadeComplete,
+}) => {
+  const [dimension, setDimension] = useState<ArenaDimension>('learn');
+  const [showDepDrawer, setShowDepDrawer] = useState(true);
+
+  const realm = REALMS[node.realmId];
+  const strand = STRANDS[node.strand];
+  const prereqs = getPrereqEdges(node.id);
+  const readyPrereqs = prereqs.filter((e) => (progressMap[e.from]?.stars ?? 0) >= 1).length;
+
+  const tabs: Array<{
+    id: ArenaDimension;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    done: boolean;
+  }> = [
+    { id: 'learn', label: '1. Learn & Scenarios', icon: BookOpen, done: progress.learnDone },
+    { id: 'lab2d', label: '2. 2D Animation Lab', icon: FlaskConical, done: progress.lab2dDone },
+    { id: 'studio3d', label: '3. 3D Spatial Studio', icon: Box, done: progress.studio3dDone },
+    { id: 'challenge', label: '4. Game Arena', icon: Gamepad2, done: progress.questDone && progress.stars >= 1 },
+  ];
+
+  return (
+    <div className="min-h-[calc(100vh-64px)] cosmic-bg px-4 sm:px-6 py-5">
+      <div className="max-w-[1520px] mx-auto space-y-4">
+        {/* Arena Header Bar */}
+        <div className="glass-panel rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  onBackToMap();
+                }}
+                className="px-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 border border-white/10 flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Map</span>
+              </button>
+
+              {historyStack.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onBackHistory();
+                  }}
+                  className="px-3 py-1 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-xs font-medium text-amber-200 border border-amber-400/30 cursor-pointer"
+                >
+                  ← Previous Node
+                </button>
+              )}
+
+              <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${realm.badgeClass}`}>
+                {realm.name} • {node.grades}
+              </span>
+              <span className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full border ${strand.pillClass}`}>
+                {strand.name}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-white">{node.title}</h1>
+              <div className="flex items-center gap-0.5">
+                {[1, 2, 3].map((s) => (
+                  <Star
+                    key={s}
+                    className={`w-4 h-4 ${
+                      progress.stars >= s ? 'fill-amber-400 text-amber-300' : 'text-slate-700'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+            <p className="text-xs text-slate-300">{node.summary}</p>
+          </div>
+
+          {/* Right Controls: Cognitive Depth Switcher & Dependency Drawer Toggle */}
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-white/10">
+              {(
+                [
+                  { id: 'sprout', label: 'Sprout', icon: Sprout },
+                  { id: 'builder', label: 'Builder', icon: Wrench },
+                  { id: 'architect', label: 'Architect', icon: Telescope },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onChangeDepth(id);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 transition cursor-pointer ${
+                    cognitiveDepth === id
+                      ? 'bg-gradient-to-r from-cyan-500/30 to-purple-500/30 text-white border border-cyan-400/40'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setShowDepDrawer((v) => !v);
+              }}
+              className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                showDepDrawer
+                  ? 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                  : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>
+                Dependencies ({readyPrereqs}/{prereqs.length})
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* 4 Dimension Navigation Tabs */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = dimension === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setDimension(tab.id);
+                }}
+                className={`p-3 rounded-2xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+                  active
+                    ? 'bg-gradient-to-r from-cyan-500/20 to-purple-500/20 border-cyan-400/50 text-white shadow-[0_0_20px_rgba(34,211,238,0.18)]'
+                    : 'glass-card text-slate-300 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Icon className={`w-4 h-4 ${active ? 'text-cyan-300' : 'text-slate-400'}`} />
+                  <span className="text-xs sm:text-sm font-bold">{tab.label}</span>
+                </div>
+                {tab.done && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Main Workspace + Optional Dependency Sidebar */}
+        <div className={`grid grid-cols-1 ${showDepDrawer ? 'xl:grid-cols-[1fr_330px]' : ''} gap-5 items-start`}>
+          <div className="glass-panel rounded-3xl p-4 sm:p-6">
+            {dimension === 'learn' && (
+              <LearnLensesPanel
+                node={node}
+                cognitiveDepth={cognitiveDepth}
+                isDone={progress.learnDone}
+                onMarkDone={() => onMarkDimensionDone('learnDone', 25)}
+              />
+            )}
+            {dimension === 'lab2d' && (
+              <Lab2DPanel
+                node={node}
+                isDone={progress.lab2dDone}
+                onMarkDone={() => onMarkDimensionDone('lab2dDone', 25)}
+              />
+            )}
+            {dimension === 'studio3d' && (
+              <Math3DStudio
+                node={node}
+                isDone={progress.studio3dDone}
+                onMarkDone={() => onMarkDimensionDone('studio3dDone', 25)}
+              />
+            )}
+            {dimension === 'challenge' && (
+              <GameChallengePanel
+                node={node}
+                cognitiveDepth={cognitiveDepth}
+                zenMode={zenMode}
+                onToggleZenMode={onToggleZenMode}
+                progress={progress}
+                onQuestComplete={() => onMarkDimensionDone('questDone', 40)}
+                onArcadeComplete={onArcadeComplete}
+                onTeleportNode={onTeleportNode}
+              />
+            )}
+          </div>
+
+          {showDepDrawer && (
+            <DependencyDrawer
+              nodeId={node.id}
+              progressMap={progressMap}
+              onTeleportNode={onTeleportNode}
+              onClose={() => setShowDepDrawer(false)}
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
