@@ -1,4 +1,4 @@
-import { test, expect, Page } from '@playwright/test';
+import { test, expect, Page, Locator } from '@playwright/test';
 
 async function getHudXp(page: Page): Promise<number> {
   const xpText = await page.locator('header').getByText(/\d+ XP$/).innerText();
@@ -17,7 +17,7 @@ async function getHudMode(page: Page): Promise<'Free Explore' | 'Campaign Lock'>
   throw new Error(`Unexpected HUD mode button text: "${text}"`);
 }
 
-async function setRangeValue(locator: ReturnType<Page['locator']>, value: number) {
+async function setRangeValue(locator: Locator, value: number) {
   await locator.evaluate((el, val) => {
     const input = el as HTMLInputElement;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -27,7 +27,16 @@ async function setRangeValue(locator: ReturnType<Page['locator']>, value: number
   }, value);
 }
 
-test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibility', () => {
+async function tabUntilFocused(page: Page, target: Locator, maxTabs = 65) {
+  for (let i = 0; i < maxTabs; i++) {
+    const isFocused = await target.evaluate((el) => document.activeElement === el);
+    if (isFocused) return;
+    await page.keyboard.press('Tab');
+  }
+  await expect(target).toBeFocused();
+}
+
+test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation & Fraction Transfer', () => {
   test('P0: two different lab awards reconcile to 30 XP in both write orders (A->B and B->A)', async ({
     browser,
   }) => {
@@ -70,6 +79,122 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     }
   });
 
+  test('P1: simultaneous durable writes, immediate tab shutdown, cold reload & StorageEvent fallback without BroadcastChannel', async ({
+    browser,
+  }) => {
+    // 1. Simultaneous distinct lab awards across two tabs -> close both -> cold third tab preserves 30 XP
+    {
+      const context = await browser.newContext();
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+
+      await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+      const btnA = pageA.getByRole('button', { name: /Record Lab Exploration/i });
+      const btnB = pageB.getByRole('button', { name: /Record Lab Exploration/i });
+      await expect(btnA).toBeVisible();
+      await expect(btnB).toBeVisible();
+
+      await Promise.all([btnA.click(), btnB.click()]);
+      await Promise.all([pageA.close(), pageB.close()]);
+
+      const pageC = await context.newPage();
+      await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
+      expect(await getHudXp(pageC)).toBe(30);
+      await expect(pageC.getByRole('button', { name: /Lab Exploration Recorded/i })).toBeVisible();
+
+      await pageC.goto('/?topic=g35-fractions-decimals&step=lab2d');
+      expect(await getHudXp(pageC)).toBe(30);
+      await expect(pageC.getByRole('button', { name: /Lab Exploration Recorded/i })).toBeVisible();
+      await context.close();
+    }
+
+    // 2. Simultaneous same-lab award across two tabs -> close both -> cold third tab preserves 15 XP
+    {
+      const context = await browser.newContext();
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+
+      await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageB.goto('/?topic=k2-counting-place-value&step=lab2d');
+
+      const btnA = pageA.getByRole('button', { name: /Record Lab Exploration/i });
+      const btnB = pageB.getByRole('button', { name: /Record Lab Exploration/i });
+      await Promise.all([btnA.click(), btnB.click()]);
+      await Promise.all([pageA.close(), pageB.close()]);
+
+      const pageC = await context.newPage();
+      await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
+      expect(await getHudXp(pageC)).toBe(15);
+      await context.close();
+    }
+
+    // 3. Intentional reset while another tab is stale -> close both -> cold reload stays 0 XP
+    {
+      const context = await browser.newContext();
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+
+      await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+      await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
+      await expect.poll(() => getHudXp(pageB)).toBe(15);
+
+      await pageA.getByRole('button', { name: 'Reset learning progress' }).click();
+      await pageA.getByRole('button', { name: 'Confirm reset learning progress' }).click();
+      await expect.poll(() => getHudXp(pageA)).toBe(0);
+
+      // Stale tab B closes right alongside A
+      await Promise.all([pageA.close(), pageB.close()]);
+
+      const pageC = await context.newPage();
+      await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
+      expect(await getHudXp(pageC)).toBe(0);
+      await expect(pageC.getByRole('button', { name: /Record Lab Exploration/i })).toBeVisible();
+      await context.close();
+    }
+
+    // 4. StorageEvent-only delivery when BroadcastChannel is unavailable
+    {
+      const context = await browser.newContext();
+      await context.addInitScript(() => {
+        Object.defineProperty(window, 'BroadcastChannel', {
+          value: undefined,
+          configurable: true,
+        });
+      });
+
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
+
+      await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+      // Lab award propagates via StorageEvent
+      await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
+      await expect.poll(() => getHudXp(pageB)).toBe(15);
+
+      // Second lab award propagates back via StorageEvent
+      await pageB.getByRole('button', { name: /Record Lab Exploration/i }).click();
+      await expect.poll(() => getHudXp(pageA)).toBe(30);
+
+      // Campaign switch propagates via StorageEvent and closes locked Fractions in B
+      await pageA.locator('button[aria-label^="Mode:"]').click();
+      await expect.poll(() => getHudMode(pageB)).toBe('Campaign Lock');
+      await expect(pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i })).toHaveCount(0);
+
+      // Intentional reset propagates via StorageEvent to B
+      await pageA.getByRole('button', { name: 'Reset learning progress' }).click();
+      await pageA.getByRole('button', { name: 'Confirm reset learning progress' }).click();
+      await expect.poll(() => getHudXp(pageB)).toBe(0);
+      expect(await getHudMode(pageB)).toBe('Campaign Lock');
+
+      await context.close();
+    }
+  });
+
   test('P0: duplicate one-time lab award across two tabs totals 15 XP across repeats and reloads', async ({
     browser,
   }) => {
@@ -83,7 +208,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
     await expect.poll(() => getHudXp(pageA)).toBe(15);
 
-    // Trigger exploration click in Page B and repeated clicks in both tabs
     await pageB.getByRole('button', { name: /Lab Exploration/i }).click();
     await pageA.getByRole('button', { name: /Lab Exploration/i }).click();
     await pageB.getByRole('button', { name: /Lab Exploration/i }).click();
@@ -114,11 +238,9 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await expect.poll(() => getHudXp(pageA)).toBe(30);
     await expect.poll(() => getHudXp(pageB)).toBe(30);
 
-    // Switch to Campaign in A while B changes steps, opens K-12 Atlas, and explores
     await pageA.locator('button[aria-label^="Mode:"]').click();
     expect(await getHudMode(pageA)).toBe('Campaign Lock');
 
-    // Locked fractions closes in B; B performs ordinary navigation in Atlas & Learn without hurting XP or mode
     await pageB.getByRole('button', { name: 'K–12 Atlas' }).click();
     await pageB.getByRole('button', { name: 'Launch Arena' }).first().click();
     await pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i }).click();
@@ -127,7 +249,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     expect(await getHudXp(pageA)).toBe(30);
     expect(await getHudMode(pageA)).toBe('Campaign Lock');
 
-    // Intentional reset in A wipes durable progress to 0 XP while keeping Campaign mode
     await pageA.getByRole('button', { name: 'Reset learning progress' }).click();
     await pageA.getByRole('button', { name: 'Confirm reset learning progress' }).click();
 
@@ -135,7 +256,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await expect.poll(() => getHudXp(pageB)).toBe(0);
     expect(await getHudMode(pageA)).toBe('Campaign Lock');
 
-    // Stale tab navigation after reset must NOT repopulate pre-reset 30 XP
     await pageB.getByRole('tab', { name: /1\. Learn & Scenarios/i }).click();
     await pageB.getByRole('button', { name: 'K–12 Atlas' }).click();
     await pageA.reload();
@@ -159,7 +279,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await pageA.goto('/?topic=k2-counting-place-value&step=challenge');
     await pageB.goto('/?topic=k2-counting-place-value&step=challenge');
 
-    // Page A solves Mission 1 (47 = 4 boxes + 7 ones) & Mission 2 (62 = 6 boxes + 2 ones)
     await setRangeValue(pageA.getByRole('slider', { name: '10-Boxes' }), 4);
     await setRangeValue(pageA.getByRole('slider', { name: 'Loose Ones' }), 7);
     await pageA.getByRole('button', { name: /Lock In & Test Calibration/i }).click();
@@ -172,18 +291,15 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await expect(pageA.getByRole('status').filter({ hasText: 'Target Locked!' })).toBeVisible();
     await expect.poll(() => getHudXp(pageA)).toBe(30);
 
-    // Page B concurrently solves Mission 3 (235 = 2 crates + 3 boxes + 5 ones)
     await pageB.getByRole('button', { name: 'Mission 3' }).click();
     await setRangeValue(pageB.getByRole('slider', { name: '100-Crates' }), 2);
     await setRangeValue(pageB.getByRole('slider', { name: '10-Boxes' }), 3);
     await setRangeValue(pageB.getByRole('slider', { name: 'Loose Ones' }), 5);
     await pageB.getByRole('button', { name: /Lock In & Test Calibration/i }).click();
 
-    // 3 stages (45 XP) + Quest Complete (20 XP) + 1st Star (30 XP) = 95 XP total
     await expect.poll(() => getHudXp(pageA)).toBe(95);
     await expect.poll(() => getHudXp(pageB)).toBe(95);
 
-    // Switching to Campaign unlocks downstream topic k2-addition-subtraction because k2-counting-place-value has 1 star
     await pageA.locator('button[aria-label^="Mode:"]').click();
     await pageA.goto('/?topic=k2-addition-subtraction&step=lab2d');
     expect(await getHudMode(pageA)).toBe('Campaign Lock');
@@ -195,10 +311,14 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await context.close();
   });
 
-  test('P1: cross-tab Campaign lock closes B, preserves Campaign after B nav/reload, ignores mode param, and copies clean share link', async ({
+  test('P0/P1: cross-tab Campaign lock closes B, preserves Campaign after B nav/reload, ignores mode param, and copies clean share link', async ({
     browser,
+    baseURL,
   }) => {
-    const context = await browser.newContext();
+    const expectedOrigin = new URL(baseURL!).origin;
+    const context = await browser.newContext({
+      permissions: ['clipboard-read', 'clipboard-write'],
+    });
     const pageA = await context.newPage();
     const pageB = await context.newPage();
 
@@ -223,7 +343,9 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
 
     // Page B navigates using prerequisite CTA and selects Learn & Scenarios -> reload preserves Campaign
     await pageB
-      .getByRole('button', { name: /Start Next Prerequisite: Counting, Subitizing & Base-10 Place Value/i })
+      .getByRole('button', {
+        name: /Start Next Prerequisite: Counting, Subitizing & Base-10 Place Value/i,
+      })
       .first()
       .click();
     await expect(pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i })).toHaveAttribute(
@@ -244,11 +366,12 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     expect(pageB.url()).not.toContain('mode=');
     await expect(pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i })).toHaveCount(0);
 
-    // Switch back to Free Explore in A -> B restores access; Share Link has only topic and step
+    // Switch back to Free Explore in A -> B restores access; Share Link uses configured origin with only topic and step
     await pageA.locator('button[aria-label^="Mode:"]').click();
+    await expect.poll(() => getHudMode(pageB)).toBe('Free Explore');
     await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d&mode=campaign');
     expect(await getHudMode(pageB)).toBe('Free Explore');
-    expect(pageB.url()).toBe('http://127.0.0.1:4174/?topic=g35-fractions-decimals&step=lab2d');
+    expect(pageB.url()).toBe(`${expectedOrigin}/?topic=g35-fractions-decimals&step=lab2d`);
     await expect(pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i })).toHaveAttribute(
       'aria-selected',
       'true'
@@ -257,6 +380,8 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await pageB.getByRole('button', { name: /Copy share link for Fractions/i }).click();
     const copied = await pageB.evaluate(() => navigator.clipboard.readText());
     const parsedUrl = new URL(copied);
+    expect(copied).toBe(`${expectedOrigin}/?topic=g35-fractions-decimals&step=lab2d`);
+    expect(parsedUrl.origin).toBe(expectedOrigin);
     expect(parsedUrl.searchParams.get('topic')).toBe('g35-fractions-decimals');
     expect(parsedUrl.searchParams.get('step')).toBe('lab2d');
     expect(Array.from(parsedUrl.searchParams.keys())).toEqual(['topic', 'step']);
@@ -274,7 +399,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     const tabStudio3d = page.getByRole('tab', { name: /3\. 3D Spatial Studio/i });
     const tabChallenge = page.getByRole('tab', { name: /4\. Game Arena/i });
 
-    // Verify tab-to-tabpanel association
     for (const [tab, idSuffix] of [
       [tabLearn, 'learn'],
       [tabLab2d, 'lab2d'],
@@ -289,7 +413,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
       );
     }
 
-    // Focus 2D Animation Lab and press ArrowRight -> selects & focuses 3D Spatial Studio
     await tabLab2d.focus();
     await expect(tabLab2d).toBeFocused();
     await page.keyboard.press('ArrowRight');
@@ -298,27 +421,133 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
     await expect(page.locator('#arena-panel-studio3d')).toBeVisible();
     await expect.poll(() => page.url()).toContain('step=studio3d');
 
-    // End -> selects & focuses Game Arena
     await page.keyboard.press('End');
     await expect(tabChallenge).toBeFocused();
     await expect(tabChallenge).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#arena-panel-challenge')).toBeVisible();
 
-    // ArrowRight wraps to Learn & Scenarios
     await page.keyboard.press('ArrowRight');
     await expect(tabLearn).toBeFocused();
     await expect(tabLearn).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#arena-panel-learn')).toBeVisible();
 
-    // ArrowLeft wraps back to Game Arena
     await page.keyboard.press('ArrowLeft');
     await expect(tabChallenge).toBeFocused();
     await expect(tabChallenge).toHaveAttribute('aria-selected', 'true');
 
-    // Home jumps to Learn & Scenarios
     await page.keyboard.press('Home');
     await expect(tabLearn).toBeFocused();
     await expect(tabLearn).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('P1: fraction assisted practice, unaided transfer & reload by keyboard only at 390x844', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+    const panel = page.locator('#arena-panel-lab2d');
+    await expect(panel.getByText('Stage 1: Explore the Visual Fraction')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Stage 1: interact with Fraction A denominator slider strictly via keyboard
+    const fracADenSlider = panel.getByRole('slider', { name: 'Fraction A Denominator' });
+    await tabUntilFocused(page, fracADenSlider);
+    await page.keyboard.press('ArrowRight');
+
+    // Stage 3 stepper is locked until guided comparison is corrected
+    const stage3Btn = panel.getByRole('button', { name: /3\. Unaided Transfer/i });
+    await expect(stage3Btn).toHaveAttribute('aria-disabled', 'true');
+
+    // Advance by keyboard to Stage 2: Guided Comparison
+    const toGuidedBtn = panel.getByRole('button', { name: 'Continue to Guided Comparison' });
+    await page.locator('#arena-panel-lab2d').getByRole('button', { name: '1. Explore Fraction Lab' }).focus();
+    await tabUntilFocused(page, toGuidedBtn);
+    await page.keyboard.press('Enter');
+
+    await expect(panel.getByRole('heading', { name: 'Stage 2: Guided Unit-Fraction Comparison' })).toBeVisible();
+    // Interactive lab calculator readout is unmounted; no answer-bearing readout in DOM/ARIA
+    await expect(panel.getByText(/Common Subdivisions:/i)).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Submit wrong unit-fraction comparison (1/6 > 1/4) strictly via keyboard
+    const guidedRadioGroup = panel.locator('input[name="guided-unit-fraction"]');
+    await tabUntilFocused(page, guidedRadioGroup.first());
+    await page.keyboard.press('ArrowDown');
+    await expect(guidedRadioGroup.nth(1)).toBeChecked();
+
+    const checkGuidedBtn = panel.getByRole('button', { name: 'Check Comparison' });
+    await tabUntilFocused(page, checkGuidedBtn);
+    await page.keyboard.press('Enter');
+
+    await expect(panel.getByRole('alert')).toContainText('1/4 m > 1/6 m');
+    await expect(panel).toContainText('Assisted Practice: 1');
+    await expect(panel).toContainText('Unaided Transfer: Not yet earned');
+
+    // Correct guided comparison to 1/4 > 1/6 strictly via keyboard
+    await guidedRadioGroup.nth(1).focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(guidedRadioGroup.first()).toBeChecked();
+    await tabUntilFocused(page, checkGuidedBtn);
+    await page.keyboard.press('Enter');
+
+    await expect(panel).toContainText('Corrected! 1/4 m > 1/6 m');
+    const toTransferBtn = panel.getByRole('button', { name: 'Continue to Unaided Transfer' });
+    await tabUntilFocused(page, toTransferBtn);
+    await page.keyboard.press('Enter');
+
+    // Stage 3 Item 0: different denominators (1/8 vs 1/5) & different context (Mountain Trail Canteens)
+    await expect(panel.getByRole('heading', { name: 'Stage 3: Unaided Fraction Transfer' })).toBeVisible();
+    await expect(panel).toContainText('Mountain Trail Canteens');
+    await expect(panel).toContainText('1/8 L');
+    await expect(panel).toContainText('1/5 L');
+    // No answer or hint exposed initially in visible UI or ARIA tree
+    expect(await panel.innerText()).not.toContain('smaller denominator means fewer splits');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Try wrong answer on Item 0 via keyboard -> records Assisted Practice: 2, keeps Transfer Not yet earned
+    const item0Radios = panel.locator('input[type="radio"]');
+    await tabUntilFocused(page, item0Radios.first());
+    await page.keyboard.press('Space');
+    await expect(item0Radios.first()).toBeChecked();
+    const submitTransferBtn = panel.getByRole('button', { name: 'Submit Transfer Answer' });
+    await tabUntilFocused(page, submitTransferBtn);
+    await page.keyboard.press('Enter');
+
+    await expect(panel.getByRole('alert')).toContainText('Assisted Practice Recorded');
+    await expect(panel).toContainText('Assisted Practice: 2');
+    await expect(panel).toContainText('Unaided Transfer: Not yet earned');
+    expect(await getHudXp(page)).toBe(0);
+
+    // Load Fresh Transfer Problem strictly via keyboard
+    const freshProblemBtn = panel.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    await tabUntilFocused(page, freshProblemBtn);
+    await page.keyboard.press('Enter');
+
+    // Item 1: Greenhouse Roof Frames (1/3 vs 1/7) with no answer or hint initially
+    await expect(panel).toContainText('Greenhouse Roof Frames');
+    await expect(panel).toContainText('1/3');
+    await expect(panel).toContainText('1/7');
+    expect(await panel.innerText()).not.toContain('Dividing into 3 equal shares');
+
+    // Answer correctly on unhinted first attempt strictly via keyboard -> earns Transfer Verified (1/1)
+    const item1Radios = panel.locator('input[type="radio"]');
+    await tabUntilFocused(page, item1Radios.first());
+    await page.keyboard.press('Space');
+    await expect(item1Radios.first()).toBeChecked();
+    await tabUntilFocused(page, submitTransferBtn);
+    await page.keyboard.press('Enter');
+
+    await expect(panel.getByRole('status').filter({ hasText: 'Unaided Transfer Evidence Earned!' })).toBeVisible();
+    await expect(panel).toContainText('Unaided Transfer: Verified (1/1)');
+    // Preserves existing XP/star reward semantics
+    expect(await getHudXp(page)).toBe(0);
+
+    // Reload and verify durable persistence of assisted practice & unaided transfer verification
+    await page.reload();
+    await expect(panel.getByRole('heading', { name: 'Stage 3: Unaided Fraction Transfer' })).toBeVisible();
+    await expect(panel).toContainText('Assisted Practice: 2');
+    await expect(panel).toContainText('Unaided Transfer: Verified (1/1)');
   });
 
   test('P0 math recheck: 50.0% & 38.8% errors, 280° & 360° 3D volumes, 2D 4.65 integral, and unspoiled Fraction Mission 1', async ({
@@ -326,7 +555,6 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
   }) => {
     await page.goto('/?topic=g35-fractions-decimals&step=challenge');
 
-    // Mission 1: neither visible prompt nor gauge/slider aria-labels reveal 4/6 / 4 scoops / four initially
     const missionPanel = page.locator('#arena-panel-challenge');
     const initialText = await missionPanel.innerText();
     expect(initialText).toContain('2/3');
@@ -337,22 +565,18 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync & Keyboard Accessibil
       .getAttribute('aria-label');
     expect(gaugeAria ?? '').not.toMatch(/4\/6|\b4\s*scoops\b|\bfour\b/i);
 
-    // Reveal hint & submit 4 scoops -> passes
     await missionPanel.getByRole('button', { name: /Conceptual Hint/i }).click();
     await expect(missionPanel).toContainText('4/6');
     await setRangeValue(missionPanel.getByRole('slider', { name: '1/6-Cup Scoops' }), 4);
     await missionPanel.getByRole('button', { name: /Lock In & Test Calibration/i }).click();
     await expect(missionPanel).toContainText('Target Locked!');
 
-    // Mission 2: 0.375 vs 0.75 -> 50.0% relative error
     await missionPanel.getByRole('button', { name: 'Mission 2' }).click();
     await expect(missionPanel).toContainText('50.0% relative error');
 
-    // Mission 3: 0.52 vs 0.85 -> 38.8% relative error
     await missionPanel.getByRole('button', { name: 'Mission 3' }).click();
     await expect(missionPanel).toContainText('38.8% relative error');
 
-    // Integration 3D studio: 280° -> 24.08 & 360° -> 30.96, plus 2D [0, 3] = 4.65
     await page.goto('/?topic=g912-integrals-ftc&step=studio3d');
     const studioPanel = page.locator('#arena-panel-studio3d');
     await expect(studioPanel).toContainText('(280/360)·π∫₀³ f(x)² dx = 24.08');

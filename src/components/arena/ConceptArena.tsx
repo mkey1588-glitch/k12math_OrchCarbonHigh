@@ -25,6 +25,7 @@ import { REALMS, STRANDS } from '../../data/realmsAndStrands';
 import { getPrereqEdges, hasMathematicalEvidence } from '../../data/dependencyEdges';
 import { LearnLensesPanel } from './LearnLensesPanel';
 import { Lab2DPanel } from './Lab2DPanel';
+import { FractionTransferHandlers } from './FractionTransferFlow';
 import { Math3DStudio } from './Math3DStudio';
 import { GameChallengePanel } from './GameChallengePanel';
 import { DependencyDrawer } from './DependencyDrawer';
@@ -50,6 +51,7 @@ interface ConceptArenaProps {
   onRecordParticipation: (dim: 'learnDone' | 'lab2dDone' | 'studio3dDone') => void;
   onQuestStageSolved: (stageId: string, totalStages: number) => void;
   onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3) => void;
+  fractionTransfer?: FractionTransferHandlers;
 }
 
 export const ConceptArena: React.FC<ConceptArenaProps> = ({
@@ -71,6 +73,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
   onRecordParticipation,
   onQuestStageSolved,
   onArcadeComplete,
+  fractionTransfer,
 }) => {
   const [dimension, setDimension] = useState<ArenaDimension>(session.activeDimension);
   const [showDepDrawer, setShowDepDrawer] = useState(true);
@@ -323,6 +326,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
                       node={node}
                       isDone={progress.lab2dDone}
                       onMarkDone={() => onRecordParticipation('lab2dDone')}
+                      fractionTransfer={fractionTransfer}
                     />
                   )}
                   {isPanelActive && tab.id === 'studio3d' && (

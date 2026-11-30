@@ -195,6 +195,65 @@ export const FRACTION_LAB_MODEL = {
   },
 };
 
+export interface UnitFractionQuestion {
+  id: string;
+  contextBadge: string;
+  prompt: string;
+  choices: [string, string, string];
+  correctIndex: 0 | 1 | 2;
+  guidanceText: string;
+  successText: string;
+}
+
+export const GUIDED_UNIT_FRACTION_ITEM: UnitFractionQuestion = {
+  id: 'guided-ribbon-4-6',
+  contextBadge: 'Artisan Ribbon Bench',
+  prompt: 'Two 1-meter silk ribbons are each shared equally: Blue Ribbon cut = 1/4 m vs. Coral Ribbon cut = 1/6 m. Which piece is longer?',
+  choices: ['1/4 meter is longer than 1/6 meter', '1/6 meter is longer than 1/4 meter', 'Both pieces have the exact same length'],
+  correctIndex: 0,
+  guidanceText: 'Think about cutting the same 1-meter ribbon: sharing among 6 equal pieces makes each cut smaller than sharing among 4 equal pieces, so 1/4 m > 1/6 m.',
+  successText: '1/4 m > 1/6 m! Fewer equal cuts of the same whole leave each piece larger.',
+};
+
+export const FRACTION_TRANSFER_ITEMS: UnitFractionQuestion[] = [
+  {
+    id: 'transfer-trail-canteen-8-5',
+    contextBadge: 'Mountain Trail Canteens',
+    prompt: 'Two identical 1-liter trail flasks are poured as single unit servings: Amber Flask = 1/8 L vs. Teal Flask = 1/5 L. Which serving holds more water?',
+    choices: ['1/8 L holds more than 1/5 L', '1/5 L holds more than 1/8 L', '1/8 L and 1/5 L hold the same amount'],
+    correctIndex: 1,
+    guidanceText: 'Both flasks start from 1 whole liter. Splitting 1 L into 5 equal parts produces larger servings than splitting 1 L into 8 equal parts, so 1/5 L > 1/8 L.',
+    successText: '1/5 L > 1/8 L! A smaller denominator means fewer splits of the whole liter.',
+  },
+  {
+    id: 'transfer-greenhouse-glass-3-7',
+    contextBadge: 'Greenhouse Roof Frames',
+    prompt: 'Two matching 1-meter glass skylight frames are divided into equal panes: Panel A uses 1/3 frame vs. Panel B uses 1/7 frame. Which pane is wider?',
+    choices: ['1/3 frame is wider than 1/7 frame', '1/7 frame is wider than 1/3 frame', 'Both panes are equally wide'],
+    correctIndex: 0,
+    guidanceText: 'Dividing a 1-meter frame into 3 equal panes gives wider glass sections than dividing the same frame into 7 equal panes, so 1/3 > 1/7.',
+    successText: '1/3 > 1/7! Dividing into 3 equal shares keeps each pane wider than dividing into 7.',
+  },
+  {
+    id: 'transfer-cedar-garden-9-5',
+    contextBadge: 'Cedar Herb Planters',
+    prompt: 'Two equal 1-meter garden boxes are partitioned by wooden slats: Box A section = 1/9 planter vs. Box B section = 1/5 planter. Which herb slot is larger?',
+    choices: ['1/9 planter is larger than 1/5 planter', '1/5 planter is larger than 1/9 planter', '1/9 planter and 1/5 planter are equal'],
+    correctIndex: 1,
+    guidanceText: 'Nine equal stalls squeeze the same planter tighter than five equal stalls, so 1/5 planter > 1/9 planter.',
+    successText: '1/5 > 1/9! With equal numerators of 1, the smaller denominator gives the larger share.',
+  },
+  {
+    id: 'transfer-kiln-clay-7-10',
+    contextBadge: 'Pottery Studio Clay Blocks',
+    prompt: 'Two equal 1-kilogram clay loaves are sliced evenly: Batch A slice = 1/7 kg vs. Batch B slice = 1/10 kg. Which slice is heavier?',
+    choices: ['1/7 kg is heavier than 1/10 kg', '1/10 kg is heavier than 1/7 kg', 'Both clay slices have equal mass'],
+    correctIndex: 0,
+    guidanceText: 'Cutting a 1-kg loaf into 7 equal chunks leaves heavier portions than cutting it into 10 equal chunks, so 1/7 kg > 1/10 kg.',
+    successText: '1/7 kg > 1/10 kg! Seven equal shares of 1 kg outweigh ten equal shares.',
+  },
+];
+
 export interface QuestCalibrationFeedback {
   absError: number;
   relativeErrorPct: number | null;

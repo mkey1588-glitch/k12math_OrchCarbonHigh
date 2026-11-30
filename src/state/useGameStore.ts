@@ -3,21 +3,38 @@ import {
   ArenaDimension,
   CognitiveDepth,
   ExplanatoryApproach,
+  FractionTransferState,
   NodeProgress,
   SessionState,
   WorldViewMode,
 } from '../types/curriculum';
 import { ALL_NODES, NODE_BY_ID } from '../data/curriculumIndex';
+import { GUIDED_UNIT_FRACTION_ITEM, FRACTION_TRANSFER_ITEMS } from '../data/mathModels';
 import { getTopicAccess } from '../data/dependencyEdges';
 import { soundEngine } from '../audio/soundEngine';
 
 export const STORAGE_KEY = 'numina_k12_save_v1';
 export const PROGRESS_STORAGE_KEY = 'numina_k12_progress_v1';
+export const RESET_EPOCH_STORAGE_KEY = 'numina_k12_reset_epoch_v1';
+export const PROGRESS_CLAIM_KEY_PREFIX = 'numina_k12_claim_v1:';
+export const PROGRESS_NODE_KEY_PREFIX = 'numina_k12_node_v1:';
 export const MODE_STORAGE_KEY = 'numina_k12_mode_v1';
 export const MODE_SYNC_CHANNEL = 'numina_k12_mode_sync';
 const LEGACY_FALLBACK_KEY = 'numina_k12_save';
 export const CURRENT_SCHEMA_VERSION = 2;
 export const CURRENT_PROGRESS_SCHEMA_VERSION = 1;
+export const FRACTION_TOPIC_ID = 'g35-fractions-decimals';
+export const FRACTION_TRANSFER_CLAIM_KEY = `${FRACTION_TOPIC_ID}:transferVerified`;
+
+export const DEFAULT_FRACTION_TRANSFER_STATE: FractionTransferState = {
+  stage: 'explore',
+  assistedPracticeCount: 0,
+  guidedCorrected: false,
+  currentItemIndex: 0,
+  currentItemHinted: false,
+  currentItemWrongAttempted: false,
+  transferVerified: false,
+};
 
 export const PARTICIPATION_XP = 15;
 export const QUEST_STAGE_XP = 15;
@@ -134,6 +151,59 @@ const VALID_APPROACHES: Set<ExplanatoryApproach['key']> = new Set([
   'formal_bridge',
 ]);
 
+export function normalizeFractionTransfer(
+  raw?: Partial<FractionTransferState> | null,
+  claimVerified = false
+): FractionTransferState | undefined {
+  const transferVerified = Boolean(raw?.transferVerified || claimVerified);
+  const guidedCorrected = Boolean(
+    raw?.guidedCorrected || transferVerified || raw?.stage === 'transfer'
+  );
+  const stage: FractionTransferState['stage'] =
+    raw?.stage === 'transfer' && guidedCorrected
+      ? 'transfer'
+      : raw?.stage === 'guided'
+        ? 'guided'
+        : 'explore';
+  const assistedPracticeCount =
+    typeof raw?.assistedPracticeCount === 'number' &&
+    Number.isFinite(raw.assistedPracticeCount) &&
+    raw.assistedPracticeCount > 0
+      ? Math.floor(raw.assistedPracticeCount)
+      : 0;
+  const itemCount = Math.max(1, FRACTION_TRANSFER_ITEMS.length);
+  const currentItemIndex =
+    typeof raw?.currentItemIndex === 'number' &&
+    Number.isFinite(raw.currentItemIndex) &&
+    raw.currentItemIndex >= 0
+      ? Math.floor(raw.currentItemIndex) % itemCount
+      : 0;
+  const currentItemHinted = Boolean(raw?.currentItemHinted);
+  const currentItemWrongAttempted = Boolean(raw?.currentItemWrongAttempted);
+
+  if (
+    stage === 'explore' &&
+    assistedPracticeCount === 0 &&
+    !guidedCorrected &&
+    currentItemIndex === 0 &&
+    !currentItemHinted &&
+    !currentItemWrongAttempted &&
+    !transferVerified
+  ) {
+    return undefined;
+  }
+
+  return {
+    stage,
+    assistedPracticeCount,
+    guidedCorrected,
+    currentItemIndex,
+    currentItemHinted,
+    currentItemWrongAttempted,
+    transferVerified,
+  };
+}
+
 export function migrateSaveState(rawInput: unknown): GameSaveState {
   if (!rawInput || typeof rawInput !== 'object') {
     return { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
@@ -182,6 +252,14 @@ export function migrateSaveState(rawInput: unknown): GameSaveState {
         solvedQuestIds = node.tactileQuests.map((q) => q.id);
       }
 
+      const normalizedTransfer =
+        nodeId === FRACTION_TOPIC_ID
+          ? normalizeFractionTransfer(
+              rawProg.fractionTransfer,
+              Boolean(migratedClaims[FRACTION_TRANSFER_CLAIM_KEY])
+            )
+          : undefined;
+
       migratedProgress[nodeId] = {
         stars,
         arcadeStars,
@@ -191,12 +269,14 @@ export function migrateSaveState(rawInput: unknown): GameSaveState {
         studio3dDone,
         questDone,
         solvedQuestIds,
+        ...(normalizedTransfer ? { fractionTransfer: normalizedTransfer } : {}),
       };
 
       // Backfill claimedRewards so already-earned rewards cannot be double-claimed
       if (learnDone) migratedClaims[`${nodeId}:learnDone`] = true;
       if (lab2dDone) migratedClaims[`${nodeId}:lab2dDone`] = true;
       if (studio3dDone) migratedClaims[`${nodeId}:studio3dDone`] = true;
+      if (normalizedTransfer?.transferVerified) migratedClaims[FRACTION_TRANSFER_CLAIM_KEY] = true;
       if (questDone) migratedClaims[`${nodeId}:quest:complete`] = true;
       for (const qId of solvedQuestIds) {
         migratedClaims[`${nodeId}:quest:${qId}`] = true;
@@ -604,11 +684,69 @@ export function parseExplicitModeStorage(rawMode: string | null | undefined): bo
   return null;
 }
 
+let storageNonce = 0;
+
 export function serializeExplicitModeStorage(
   explorerMode: boolean,
   updatedAt = Date.now()
 ): string {
-  return JSON.stringify({ explorerMode, updatedAt });
+  storageNonce += 1;
+  return JSON.stringify({ explorerMode, updatedAt, nonce: storageNonce });
+}
+
+export function getFractionTransferState(
+  progressMap: Record<string, NodeProgress>
+): FractionTransferState {
+  const existing = progressMap[FRACTION_TOPIC_ID]?.fractionTransfer;
+  return existing ? { ...existing } : { ...DEFAULT_FRACTION_TRANSFER_STATE };
+}
+
+export function reconcileFractionTransfer(
+  a?: Partial<FractionTransferState> | null,
+  b?: Partial<FractionTransferState> | null,
+  claimVerified = false
+): FractionTransferState | undefined {
+  const na = normalizeFractionTransfer(a, claimVerified);
+  const nb = normalizeFractionTransfer(b, claimVerified);
+  if (!na && !nb) return undefined;
+  const fa = na ?? DEFAULT_FRACTION_TRANSFER_STATE;
+  const fb = nb ?? DEFAULT_FRACTION_TRANSFER_STATE;
+
+  const transferVerified = Boolean(fa.transferVerified || fb.transferVerified || claimVerified);
+  const guidedCorrected = Boolean(fa.guidedCorrected || fb.guidedCorrected || transferVerified);
+  const assistedPracticeCount = Math.max(fa.assistedPracticeCount, fb.assistedPracticeCount);
+  const rank = (s: FractionTransferState['stage']) =>
+    s === 'transfer' ? 2 : s === 'guided' ? 1 : 0;
+  const maxRank = Math.max(rank(fa.stage), rank(fb.stage));
+  const stage: FractionTransferState['stage'] =
+    maxRank === 2 && guidedCorrected ? 'transfer' : maxRank >= 1 ? 'guided' : 'explore';
+
+  const currentItemIndex = Math.max(fa.currentItemIndex, fb.currentItemIndex);
+  let currentItemHinted = false;
+  let currentItemWrongAttempted = false;
+  if (fa.currentItemIndex === fb.currentItemIndex) {
+    currentItemHinted = Boolean(fa.currentItemHinted || fb.currentItemHinted);
+    currentItemWrongAttempted = Boolean(fa.currentItemWrongAttempted || fb.currentItemWrongAttempted);
+  } else if (fb.currentItemIndex > fa.currentItemIndex) {
+    currentItemHinted = fb.currentItemHinted;
+    currentItemWrongAttempted = fb.currentItemWrongAttempted;
+  } else {
+    currentItemHinted = fa.currentItemHinted;
+    currentItemWrongAttempted = fa.currentItemWrongAttempted;
+  }
+
+  return normalizeFractionTransfer(
+    {
+      stage,
+      assistedPracticeCount,
+      guidedCorrected,
+      currentItemIndex,
+      currentItemHinted,
+      currentItemWrongAttempted,
+      transferVerified,
+    },
+    transferVerified
+  );
 }
 
 export function computeXpFromClaimedRewards(claimedRewards: Record<string, boolean>): number {
@@ -734,6 +872,14 @@ export function canonicalizeDurableProgress(
         ? Math.round(rawProg.highScore)
         : 0;
 
+    const normalizedTransfer =
+      nodeId === FRACTION_TOPIC_ID
+        ? normalizeFractionTransfer(
+            rawProg?.fractionTransfer,
+            Boolean(rawClaimsMap[FRACTION_TRANSFER_CLAIM_KEY])
+          )
+        : undefined;
+
     if (
       !learnDone &&
       !lab2dDone &&
@@ -741,7 +887,8 @@ export function canonicalizeDurableProgress(
       !questDone &&
       solvedQuestIds.length === 0 &&
       stars === 0 &&
-      highScore === 0
+      highScore === 0 &&
+      !normalizedTransfer
     ) {
       continue;
     }
@@ -755,11 +902,13 @@ export function canonicalizeDurableProgress(
       studio3dDone,
       questDone,
       solvedQuestIds,
+      ...(normalizedTransfer ? { fractionTransfer: normalizedTransfer } : {}),
     };
 
     if (learnDone) claimedRewards[`${nodeId}:learnDone`] = true;
     if (lab2dDone) claimedRewards[`${nodeId}:lab2dDone`] = true;
     if (studio3dDone) claimedRewards[`${nodeId}:studio3dDone`] = true;
+    if (normalizedTransfer?.transferVerified) claimedRewards[FRACTION_TRANSFER_CLAIM_KEY] = true;
     for (const qId of solvedQuestIds) {
       claimedRewards[`${nodeId}:quest:${qId}`] = true;
     }
@@ -827,10 +976,19 @@ export function reconcileDurableProgress(
   if (cb.resetEpoch > ca.resetEpoch) return cb;
 
   const mergedProgress: Record<string, Partial<NodeProgress>> = {};
+  const mergedClaims: Record<string, boolean> = { ...ca.claimedRewards, ...cb.claimedRewards };
   const allIds = new Set<string>([...Object.keys(ca.nodeProgress), ...Object.keys(cb.nodeProgress)]);
   for (const id of allIds) {
     const pa = ca.nodeProgress[id];
     const pb = cb.nodeProgress[id];
+    const mergedTransfer =
+      id === FRACTION_TOPIC_ID
+        ? reconcileFractionTransfer(
+            pa?.fractionTransfer,
+            pb?.fractionTransfer,
+            Boolean(mergedClaims[FRACTION_TRANSFER_CLAIM_KEY])
+          )
+        : undefined;
     mergedProgress[id] = {
       learnDone: Boolean(pa?.learnDone || pb?.learnDone),
       lab2dDone: Boolean(pa?.lab2dDone || pb?.lab2dDone),
@@ -842,6 +1000,7 @@ export function reconcileDurableProgress(
       arcadeStars: Math.max(pa?.arcadeStars ?? 0, pb?.arcadeStars ?? 0) as 0 | 1 | 2 | 3,
       stars: Math.max(pa?.stars ?? 0, pb?.stars ?? 0) as 0 | 1 | 2 | 3,
       highScore: Math.max(pa?.highScore ?? 0, pb?.highScore ?? 0),
+      ...(mergedTransfer ? { fractionTransfer: mergedTransfer } : {}),
     };
   }
 
@@ -850,8 +1009,280 @@ export function reconcileDurableProgress(
     resetEpoch: ca.resetEpoch,
     baseLegacyXpBonus: Math.max(ca.baseLegacyXpBonus, cb.baseLegacyXpBonus),
     nodeProgress: mergedProgress as Record<string, NodeProgress>,
-    claimedRewards: { ...ca.claimedRewards, ...cb.claimedRewards },
+    claimedRewards: mergedClaims,
   });
+}
+
+export function reconcileDurableProgressFromKeyMap(
+  entries: Record<string, string | null | undefined>
+): DurableProgressRecord | null {
+  const mainRecord = parseDurableProgressStorage(entries[PROGRESS_STORAGE_KEY]);
+  let epochFromMarker = 0;
+  const rawEpoch = entries[RESET_EPOCH_STORAGE_KEY];
+  if (rawEpoch) {
+    try {
+      const parsed: unknown = JSON.parse(rawEpoch);
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof (parsed as { resetEpoch?: unknown }).resetEpoch === 'number' &&
+        (parsed as { resetEpoch: number }).resetEpoch >= 0
+      ) {
+        epochFromMarker = Math.floor((parsed as { resetEpoch: number }).resetEpoch);
+      }
+    } catch {
+      epochFromMarker = 0;
+    }
+  }
+
+  const shardClaims: Record<string, boolean> = {};
+  const shardNodes: Record<string, Partial<NodeProgress>> = {};
+  let hasEpochOrShards = Boolean(mainRecord) || Boolean(rawEpoch);
+  let maxShardEpoch = 0;
+
+  for (const [k, rawVal] of Object.entries(entries)) {
+    if (!rawVal) continue;
+    if (k.startsWith(PROGRESS_CLAIM_KEY_PREFIX) || k.startsWith(PROGRESS_NODE_KEY_PREFIX)) {
+      hasEpochOrShards = true;
+      try {
+        const parsed = JSON.parse(rawVal) as { resetEpoch?: number };
+        if (typeof parsed.resetEpoch === 'number' && parsed.resetEpoch > maxShardEpoch) {
+          maxShardEpoch = Math.floor(parsed.resetEpoch);
+        }
+      } catch {
+        // ignore malformed shard
+      }
+    }
+  }
+
+  if (!hasEpochOrShards) return null;
+
+  const activeEpoch = Math.max(mainRecord?.resetEpoch ?? 0, epochFromMarker, maxShardEpoch);
+
+  for (const [k, rawVal] of Object.entries(entries)) {
+    if (!rawVal) continue;
+    if (k.startsWith(PROGRESS_CLAIM_KEY_PREFIX)) {
+      const claimKey = k.slice(PROGRESS_CLAIM_KEY_PREFIX.length);
+      try {
+        const parsed = JSON.parse(rawVal) as { resetEpoch?: number };
+        if ((parsed.resetEpoch ?? 0) === activeEpoch) {
+          shardClaims[claimKey] = true;
+        }
+      } catch {
+        // ignore malformed claim shard
+      }
+    } else if (k.startsWith(PROGRESS_NODE_KEY_PREFIX)) {
+      const nodeId = k.slice(PROGRESS_NODE_KEY_PREFIX.length);
+      try {
+        const parsed = JSON.parse(rawVal) as {
+          resetEpoch?: number;
+          progress?: Partial<NodeProgress>;
+        };
+        if ((parsed.resetEpoch ?? 0) === activeEpoch && parsed.progress) {
+          shardNodes[nodeId] = parsed.progress;
+        }
+      } catch {
+        // ignore malformed node shard
+      }
+    }
+  }
+
+  const shardRecord = canonicalizeDurableProgress({
+    schemaVersion: CURRENT_PROGRESS_SCHEMA_VERSION,
+    resetEpoch: activeEpoch,
+    baseLegacyXpBonus: 0,
+    nodeProgress: shardNodes as Record<string, NodeProgress>,
+    claimedRewards: shardClaims,
+  });
+
+  if (mainRecord && mainRecord.resetEpoch === activeEpoch) {
+    return reconcileDurableProgress(mainRecord, shardRecord);
+  }
+  return shardRecord;
+}
+
+export function setFractionTransferStagePure(
+  prev: GameSaveState,
+  stage: FractionTransferState['stage']
+): GameSaveState {
+  const existing = prev.nodeProgress[FRACTION_TOPIC_ID] ?? createEmptyNodeProgress();
+  const ft = getFractionTransferState(prev.nodeProgress);
+  const nextStage: FractionTransferState['stage'] =
+    stage === 'transfer' && !ft.guidedCorrected ? 'guided' : stage;
+  const normalized = normalizeFractionTransfer(
+    { ...ft, stage: nextStage },
+    Boolean(prev.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY])
+  );
+  return {
+    ...prev,
+    nodeProgress: {
+      ...prev.nodeProgress,
+      [FRACTION_TOPIC_ID]: {
+        ...existing,
+        ...(normalized ? { fractionTransfer: normalized } : {}),
+      },
+    },
+  };
+}
+
+export function submitGuidedUnitFractionPure(
+  prev: GameSaveState,
+  choiceIdx: number
+): { state: GameSaveState; correct: boolean } {
+  const existing = prev.nodeProgress[FRACTION_TOPIC_ID] ?? createEmptyNodeProgress();
+  const ft = getFractionTransferState(prev.nodeProgress);
+  const correct = choiceIdx === GUIDED_UNIT_FRACTION_ITEM.correctIndex;
+  const nextFt: FractionTransferState = {
+    ...ft,
+    stage: 'guided',
+    assistedPracticeCount: correct ? ft.assistedPracticeCount : ft.assistedPracticeCount + 1,
+    guidedCorrected: ft.guidedCorrected || correct,
+  };
+  const normalized = normalizeFractionTransfer(
+    nextFt,
+    Boolean(prev.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY])
+  );
+  return {
+    correct,
+    state: {
+      ...prev,
+      nodeProgress: {
+        ...prev.nodeProgress,
+        [FRACTION_TOPIC_ID]: {
+          ...existing,
+          ...(normalized ? { fractionTransfer: normalized } : {}),
+        },
+      },
+    },
+  };
+}
+
+export function requestFractionTransferHintPure(prev: GameSaveState): GameSaveState {
+  const existing = prev.nodeProgress[FRACTION_TOPIC_ID] ?? createEmptyNodeProgress();
+  const ft = getFractionTransferState(prev.nodeProgress);
+  const nextFt: FractionTransferState = {
+    ...ft,
+    stage: 'transfer',
+    guidedCorrected: true,
+    assistedPracticeCount: ft.currentItemHinted
+      ? ft.assistedPracticeCount
+      : ft.assistedPracticeCount + 1,
+    currentItemHinted: true,
+  };
+  const normalized = normalizeFractionTransfer(
+    nextFt,
+    Boolean(prev.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY])
+  );
+  return {
+    ...prev,
+    nodeProgress: {
+      ...prev.nodeProgress,
+      [FRACTION_TOPIC_ID]: {
+        ...existing,
+        ...(normalized ? { fractionTransfer: normalized } : {}),
+      },
+    },
+  };
+}
+
+export function submitFractionTransferAttemptPure(
+  prev: GameSaveState,
+  choiceIdx: number
+): {
+  state: GameSaveState;
+  outcome:
+    | 'transfer_earned'
+    | 'already_earned'
+    | 'assisted_practice_recorded'
+    | 'wrong_practice_recorded';
+} {
+  const existing = prev.nodeProgress[FRACTION_TOPIC_ID] ?? createEmptyNodeProgress();
+  const ft = getFractionTransferState(prev.nodeProgress);
+  const item =
+    FRACTION_TRANSFER_ITEMS[ft.currentItemIndex % FRACTION_TRANSFER_ITEMS.length];
+  const isCorrect = choiceIdx === item.correctIndex;
+  const unaidedFirstAttempt =
+    isCorrect && !ft.currentItemHinted && !ft.currentItemWrongAttempted;
+
+  let nextClaims = prev.claimedRewards;
+  let outcome:
+    | 'transfer_earned'
+    | 'already_earned'
+    | 'assisted_practice_recorded'
+    | 'wrong_practice_recorded';
+  let assistedPracticeCount = ft.assistedPracticeCount;
+  let transferVerified = Boolean(ft.transferVerified || prev.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY]);
+  let currentItemWrongAttempted = ft.currentItemWrongAttempted;
+
+  if (unaidedFirstAttempt) {
+    if (!transferVerified) {
+      transferVerified = true;
+      nextClaims = { ...prev.claimedRewards, [FRACTION_TRANSFER_CLAIM_KEY]: true };
+      outcome = 'transfer_earned';
+    } else {
+      outcome = 'already_earned';
+    }
+  } else if (isCorrect) {
+    if (!ft.currentItemHinted && !ft.currentItemWrongAttempted) {
+      assistedPracticeCount += 1;
+    }
+    outcome = 'assisted_practice_recorded';
+  } else {
+    assistedPracticeCount += 1;
+    currentItemWrongAttempted = true;
+    outcome = 'wrong_practice_recorded';
+  }
+
+  const nextFt: FractionTransferState = {
+    ...ft,
+    stage: 'transfer',
+    guidedCorrected: true,
+    assistedPracticeCount,
+    currentItemWrongAttempted,
+    transferVerified,
+  };
+  const normalized = normalizeFractionTransfer(nextFt, transferVerified);
+  return {
+    outcome,
+    state: {
+      ...prev,
+      claimedRewards: nextClaims,
+      nodeProgress: {
+        ...prev.nodeProgress,
+        [FRACTION_TOPIC_ID]: {
+          ...existing,
+          ...(normalized ? { fractionTransfer: normalized } : {}),
+        },
+      },
+    },
+  };
+}
+
+export function nextFractionTransferItemPure(prev: GameSaveState): GameSaveState {
+  const existing = prev.nodeProgress[FRACTION_TOPIC_ID] ?? createEmptyNodeProgress();
+  const ft = getFractionTransferState(prev.nodeProgress);
+  const nextFt: FractionTransferState = {
+    ...ft,
+    stage: 'transfer',
+    guidedCorrected: true,
+    currentItemIndex: (ft.currentItemIndex + 1) % FRACTION_TRANSFER_ITEMS.length,
+    currentItemHinted: false,
+    currentItemWrongAttempted: false,
+  };
+  const normalized = normalizeFractionTransfer(
+    nextFt,
+    Boolean(prev.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY])
+  );
+  return {
+    ...prev,
+    nodeProgress: {
+      ...prev.nodeProgress,
+      [FRACTION_TOPIC_ID]: {
+        ...existing,
+        ...(normalized ? { fractionTransfer: normalized } : {}),
+      },
+    },
+  };
 }
 
 export function createResetDurableProgress(previousEpoch: number): DurableProgressRecord {
@@ -975,10 +1406,89 @@ function readStoredExplicitMode(): boolean | null {
   }
 }
 
+function readStorageKeyMap(): Record<string, string | null> {
+  const entries: Record<string, string | null> = {};
+  if (typeof window === 'undefined') return entries;
+  try {
+    const storage = window.localStorage;
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (
+        k &&
+        (k === PROGRESS_STORAGE_KEY ||
+          k === RESET_EPOCH_STORAGE_KEY ||
+          k.startsWith(PROGRESS_CLAIM_KEY_PREFIX) ||
+          k.startsWith(PROGRESS_NODE_KEY_PREFIX))
+      ) {
+        entries[k] = storage.getItem(k);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return entries;
+}
+
+function writeDurableProgressShards(record: DurableProgressRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const storage = window.localStorage;
+    const canonical = canonicalizeDurableProgress(record);
+    storage.setItem(PROGRESS_STORAGE_KEY, JSON.stringify(canonical));
+    for (const [claimKey, claimed] of Object.entries(canonical.claimedRewards)) {
+      if (!claimed) continue;
+      storage.setItem(
+        PROGRESS_CLAIM_KEY_PREFIX + claimKey,
+        JSON.stringify({ resetEpoch: canonical.resetEpoch })
+      );
+    }
+    for (const [nodeId, prog] of Object.entries(canonical.nodeProgress)) {
+      storage.setItem(
+        PROGRESS_NODE_KEY_PREFIX + nodeId,
+        JSON.stringify({ resetEpoch: canonical.resetEpoch, progress: prog })
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearAndWriteResetEpoch(resetRecord: DurableProgressRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const storage = window.localStorage;
+    const keysToDelete: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (
+        k &&
+        (k.startsWith(PROGRESS_CLAIM_KEY_PREFIX) || k.startsWith(PROGRESS_NODE_KEY_PREFIX))
+      ) {
+        keysToDelete.push(k);
+      }
+    }
+    for (const k of keysToDelete) {
+      storage.removeItem(k);
+    }
+    storageNonce += 1;
+    storage.setItem(
+      RESET_EPOCH_STORAGE_KEY,
+      JSON.stringify({
+        resetEpoch: resetRecord.resetEpoch,
+        updatedAt: Date.now(),
+        nonce: storageNonce,
+      })
+    );
+    storage.setItem(PROGRESS_STORAGE_KEY, serializeDurableProgressStorage(resetRecord));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function readStoredDurableProgress(): DurableProgressRecord | null {
   if (typeof window === 'undefined') return null;
   try {
-    return parseDurableProgressStorage(window.localStorage.getItem(PROGRESS_STORAGE_KEY));
+    return reconcileDurableProgressFromKeyMap(readStorageKeyMap());
   } catch {
     return null;
   }
@@ -1018,7 +1528,8 @@ function loadInitialStateWithGate(): {
   try {
     raw = window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
     rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
-    rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+    const reconciled = readStoredDurableProgress();
+    rawProgress = reconciled ? serializeDurableProgressStorage(reconciled) : null;
   } catch {
     raw = null;
     rawMode = null;
@@ -1038,15 +1549,12 @@ export function useGameStore() {
   stateRef.current = state;
   const resetEpochRef = useRef<number>(initial.resetEpoch);
 
-  // Backfill PROGRESS_STORAGE_KEY when migrating an existing save with no progress ledger yet
+  // Backfill PROGRESS_STORAGE_KEY and shards when migrating an existing save with no progress ledger yet
   useEffect(() => {
     try {
       if (window.localStorage.getItem(PROGRESS_STORAGE_KEY) === null) {
         const extracted = extractDurableProgressFromSave(initial.state, initial.resetEpoch);
-        window.localStorage.setItem(
-          PROGRESS_STORAGE_KEY,
-          serializeDurableProgressStorage(extracted)
-        );
+        writeDurableProgressShards(extracted);
       }
     } catch {
       // ignore storage quota errors
@@ -1058,7 +1566,10 @@ export function useGameStore() {
     soundEngine.setMuted(state.audioMuted);
     try {
       const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
-      const rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+      const durable = readStoredDurableProgress();
+      const rawProgress = durable
+        ? serializeDurableProgressStorage(durable)
+        : window.localStorage.getItem(PROGRESS_STORAGE_KEY);
       window.localStorage.setItem(
         STORAGE_KEY,
         serializeOrdinarySaveState(state, rawMode, rawProgress)
@@ -1122,7 +1633,7 @@ export function useGameStore() {
     }
   }, []);
 
-  // Synchronize explicit mode & durable progress across browser tabs
+  // Synchronize explicit mode & durable progress across browser tabs (StorageEvent + BroadcastChannel + focus)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -1143,10 +1654,16 @@ export function useGameStore() {
         if (nextMode !== null) {
           applyIncomingExplorerMode(nextMode);
         }
-      } else if (e.key === PROGRESS_STORAGE_KEY) {
-        const nextProgress = parseDurableProgressStorage(e.newValue);
-        if (nextProgress !== null) {
-          applyIncomingDurableProgress(nextProgress);
+      } else if (
+        e.key === PROGRESS_STORAGE_KEY ||
+        e.key === RESET_EPOCH_STORAGE_KEY ||
+        (e.key !== null &&
+          (e.key.startsWith(PROGRESS_CLAIM_KEY_PREFIX) ||
+            e.key.startsWith(PROGRESS_NODE_KEY_PREFIX)))
+      ) {
+        const reconciled = readStoredDurableProgress();
+        if (reconciled !== null) {
+          applyIncomingDurableProgress(reconciled);
         }
       } else if (e.key === null) {
         applyIncomingExplorerMode(DEFAULT_SAVE.explorerMode);
@@ -1200,9 +1717,9 @@ export function useGameStore() {
   }, [applyIncomingExplorerMode, applyIncomingDurableProgress]);
 
   const commitDurableMutation = useCallback(
-    <T extends { state: GameSaveState; xpAwarded: number }>(
+    <T extends { state: GameSaveState }>(
       mutator: (reconciledState: GameSaveState) => T
-    ): T => {
+    ): T & { xpAwarded: number } => {
       const storedMode = readStoredExplicitMode();
       let working = stateRef.current;
       if (storedMode !== null && storedMode !== working.explorerMode) {
@@ -1223,10 +1740,17 @@ export function useGameStore() {
 
       const reconciledState = applyDurableProgressToState(working, baseProgress).state;
       const mutated = mutator(reconciledState);
-      const nextProgress = extractDurableProgressFromSave(
+      let nextProgress = extractDurableProgressFromSave(
         mutated.state,
         resetEpochRef.current
       );
+
+      // Re-merge with latest storage shards right before writing so disjoint simultaneous claims survive
+      const latestBeforeWrite = readStoredDurableProgress();
+      if (latestBeforeWrite && latestBeforeWrite.resetEpoch === resetEpochRef.current) {
+        nextProgress = reconcileDurableProgress(nextProgress, latestBeforeWrite);
+      }
+
       const syncedResultState: GameSaveState = {
         ...mutated.state,
         xp: nextProgress.xp,
@@ -1236,9 +1760,9 @@ export function useGameStore() {
       const deltaXp = Math.max(0, nextProgress.xp - baseProgress.xp);
 
       const serializedProgress = serializeDurableProgressStorage(nextProgress);
+      writeDurableProgressShards(nextProgress);
       try {
         const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
-        window.localStorage.setItem(PROGRESS_STORAGE_KEY, serializedProgress);
         window.localStorage.setItem(
           STORAGE_KEY,
           serializeOrdinarySaveState(syncedResultState, rawMode, serializedProgress)
@@ -1300,6 +1824,47 @@ export function useGameStore() {
     },
     [commitDurableMutation]
   );
+
+  const setFractionTransferStage = useCallback(
+    (stage: FractionTransferState['stage']) => {
+      commitDurableMutation((reconciled) => ({
+        state: setFractionTransferStagePure(reconciled, stage),
+      }));
+    },
+    [commitDurableMutation]
+  );
+
+  const submitGuidedUnitFraction = useCallback(
+    (choiceIdx: number): { correct: boolean } => {
+      const res = commitDurableMutation((reconciled) =>
+        submitGuidedUnitFractionPure(reconciled, choiceIdx)
+      );
+      return { correct: res.correct };
+    },
+    [commitDurableMutation]
+  );
+
+  const requestFractionTransferHint = useCallback(() => {
+    commitDurableMutation((reconciled) => ({
+      state: requestFractionTransferHintPure(reconciled),
+    }));
+  }, [commitDurableMutation]);
+
+  const submitFractionTransferAttempt = useCallback(
+    (choiceIdx: number) => {
+      const res = commitDurableMutation((reconciled) =>
+        submitFractionTransferAttemptPure(reconciled, choiceIdx)
+      );
+      return res.outcome;
+    },
+    [commitDurableMutation]
+  );
+
+  const nextFractionTransferItem = useCallback(() => {
+    commitDurableMutation((reconciled) => ({
+      state: nextFractionTransferItemPure(reconciled),
+    }));
+  }, [commitDurableMutation]);
 
   const updateSession = useCallback((patch: Partial<SessionState>) => {
     const storedMode = readStoredExplicitMode();
@@ -1383,8 +1948,9 @@ export function useGameStore() {
     const nextExplorer = !authoritativeCurrent;
     const res = setExplorerModePure(working, nextExplorer);
     const serializedMode = serializeExplicitModeStorage(nextExplorer);
+    const latestDurable = readStoredDurableProgress();
+    const rawProgress = latestDurable ? serializeDurableProgressStorage(latestDurable) : null;
     try {
-      const rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
       window.localStorage.setItem(MODE_STORAGE_KEY, serializedMode);
       window.localStorage.setItem(
         STORAGE_KEY,
@@ -1460,9 +2026,9 @@ export function useGameStore() {
     };
     const applied = applyDurableProgressToState(baseResetState, resetRecord);
     const serializedProgress = serializeDurableProgressStorage(resetRecord);
+    clearAndWriteResetEpoch(resetRecord);
     try {
       const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
-      window.localStorage.setItem(PROGRESS_STORAGE_KEY, serializedProgress);
       window.localStorage.setItem(
         STORAGE_KEY,
         serializeOrdinarySaveState(applied.state, rawMode, serializedProgress)
@@ -1489,6 +2055,11 @@ export function useGameStore() {
     markParticipationDone,
     recordQuestStageSolved,
     recordArcadeResult,
+    setFractionTransferStage,
+    submitGuidedUnitFraction,
+    requestFractionTransferHint,
+    submitFractionTransferAttempt,
+    nextFractionTransferItem,
     updateSession,
     toggleExplorerMode,
     applyUrlNavigation,

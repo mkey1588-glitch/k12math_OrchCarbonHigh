@@ -22,10 +22,14 @@ npm run dev
 npm test
 npm run build
 npm run test:browser
+PLAYWRIGHT_BASE_URL=https://k12math-orchcarbonhigh.vercel.app npm run test:browser
+# or equivalently:
+npm run test:browser:prod
 ```
 
-- `npm test`: Validates the 24-node/52-edge DAG, shared math models, calibration error calculations, URL/mode persistence, and cross-tab durable progress reconciliation.
-- `npm run test:browser`: Runs headless Chromium Playwright tests covering two-tab XP/progress reconciliation, intentional reset protection, cross-tab Campaign locking, clean share URLs, WAI-ARIA dimension-tab keyboard navigation (`ArrowRight`, `ArrowLeft`, `Home`, `End`), and interactive math checks.
+- `npm test`: Validates the 24-node/52-edge DAG, shared math models, calibration error calculations, URL/mode persistence, cross-tab durable progress reconciliation, and fraction transfer progression.
+- `npm run test:browser`: Starts a local Vite server at `http://127.0.0.1:4174` and runs headless Chromium Playwright tests covering simultaneous multi-tab durable writes, cold reloads, `StorageEvent` fallback without `BroadcastChannel`, intentional reset protection, cross-tab Campaign locking, clean share URLs, WAI-ARIA dimension-tab keyboard navigation (`ArrowRight`, `ArrowLeft`, `Home`, `End`), assisted fraction practice + unaided transfer at `390×844` by keyboard, and interactive math checks.
+- `PLAYWRIGHT_BASE_URL=<url> npm run test:browser` / `npm run test:browser:prod`: Skips local Vite startup and executes the unmodified Playwright suite directly against the supplied URL (such as `https://k12math-orchcarbonhigh.vercel.app/`).
 
 ## Reproducible Entry Points
 - K–1 Place Value: `/?topic=k2-counting-place-value&step=lab2d`

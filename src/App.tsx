@@ -3,7 +3,12 @@ import { Sparkles, Lock, ArrowRight, X } from 'lucide-react';
 import { ALL_NODES, NODE_BY_ID } from './data/curriculumIndex';
 import { REALMS } from './data/realmsAndStrands';
 import { getTopicAccess } from './data/dependencyEdges';
-import { buildCanonicalUrl, useGameStore } from './state/useGameStore';
+import {
+  buildCanonicalUrl,
+  FRACTION_TOPIC_ID,
+  getFractionTransferState,
+  useGameStore,
+} from './state/useGameStore';
 import { RealmId, WorldViewMode } from './types/curriculum';
 import { TopNavHud } from './components/hud/TopNavHud';
 import { WelcomeOverlay } from './components/hud/WelcomeOverlay';
@@ -22,6 +27,11 @@ export function App() {
     markParticipationDone,
     recordQuestStageSolved,
     recordArcadeResult,
+    setFractionTransferStage,
+    submitGuidedUnitFraction,
+    requestFractionTransferHint,
+    submitFractionTransferAttempt,
+    nextFractionTransferItem,
     updateSession,
     toggleExplorerMode,
     applyUrlNavigation,
@@ -294,6 +304,18 @@ export function App() {
                   : `Wave Complete: ${stars}★ (Already Claimed — 0 duplicate XP)`
               );
             }}
+            fractionTransfer={
+              activeNode.id === FRACTION_TOPIC_ID
+                ? {
+                    state: getFractionTransferState(state.nodeProgress),
+                    onChangeStage: setFractionTransferStage,
+                    onSubmitGuided: submitGuidedUnitFraction,
+                    onRequestHint: requestFractionTransferHint,
+                    onSubmitTransfer: submitFractionTransferAttempt,
+                    onNextItem: nextFractionTransferItem,
+                  }
+                : undefined
+            }
           />
         ) : worldView === '3d-cosmos' ? (
           <ConstellationAtlas3D

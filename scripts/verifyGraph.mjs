@@ -29,11 +29,18 @@ await build({
         FRACTION_LAB_MODEL,
         describe3DSceneState,
         evaluateQuestCalibration,
+        GUIDED_UNIT_FRACTION_ITEM,
+        FRACTION_TRANSFER_ITEMS,
       } from './src/data/mathModels.ts';
       export {
         DEFAULT_SAVE,
         MODE_STORAGE_KEY,
         PROGRESS_STORAGE_KEY,
+        RESET_EPOCH_STORAGE_KEY,
+        PROGRESS_CLAIM_KEY_PREFIX,
+        PROGRESS_NODE_KEY_PREFIX,
+        FRACTION_TOPIC_ID,
+        FRACTION_TRANSFER_CLAIM_KEY,
         migrateSaveState,
         recordParticipationPure,
         recordQuestStagePure,
@@ -52,8 +59,15 @@ await build({
         parseDurableProgressStorage,
         serializeDurableProgressStorage,
         reconcileDurableProgress,
+        reconcileDurableProgressFromKeyMap,
         createResetDurableProgress,
         applyDurableProgressToState,
+        getFractionTransferState,
+        setFractionTransferStagePure,
+        submitGuidedUnitFractionPure,
+        requestFractionTransferHintPure,
+        submitFractionTransferAttemptPure,
+        nextFractionTransferItemPure,
       } from './src/state/useGameStore.ts';
     `,
     resolveDir: repoRoot,
@@ -84,9 +98,16 @@ try {
     FRACTION_LAB_MODEL,
     describe3DSceneState,
     evaluateQuestCalibration,
+    GUIDED_UNIT_FRACTION_ITEM,
+    FRACTION_TRANSFER_ITEMS,
     DEFAULT_SAVE,
     MODE_STORAGE_KEY,
     PROGRESS_STORAGE_KEY,
+    RESET_EPOCH_STORAGE_KEY,
+    PROGRESS_CLAIM_KEY_PREFIX,
+    PROGRESS_NODE_KEY_PREFIX,
+    FRACTION_TOPIC_ID,
+    FRACTION_TRANSFER_CLAIM_KEY,
     migrateSaveState,
     recordParticipationPure,
     recordQuestStagePure,
@@ -105,8 +126,15 @@ try {
     parseDurableProgressStorage,
     serializeDurableProgressStorage,
     reconcileDurableProgress,
+    reconcileDurableProgressFromKeyMap,
     createResetDurableProgress,
     applyDurableProgressToState,
+    getFractionTransferState,
+    setFractionTransferStagePure,
+    submitGuidedUnitFractionPure,
+    requestFractionTransferHintPure,
+    submitFractionTransferAttemptPure,
+    nextFractionTransferItemPure,
   } = mod;
 
   const errors = [];
@@ -773,6 +801,126 @@ try {
   assert(
     Boolean(parseDurableProgressStorage(serializeDurableProgressStorage(canonicalizeDurableProgress(mergedAB)))),
     'Round-trip DurableProgressRecord serialization failed'
+  );
+
+  // 9. Sharded Cold-Reload Storage Reconstruction & Unaided Fraction Transfer Flow
+  const staleProgressRaw = serializeDurableProgressStorage(
+    extractDurableProgressFromSave(freshA, 0)
+  );
+  const shardReconstructed = reconcileDurableProgressFromKeyMap({
+    [PROGRESS_STORAGE_KEY]: staleProgressRaw,
+    [`${PROGRESS_CLAIM_KEY_PREFIX}k2-counting-place-value:lab2dDone`]: JSON.stringify({ resetEpoch: 0 }),
+    [`${PROGRESS_CLAIM_KEY_PREFIX}g35-fractions-decimals:lab2dDone`]: JSON.stringify({ resetEpoch: 0 }),
+    [`${PROGRESS_NODE_KEY_PREFIX}k2-counting-place-value`]: JSON.stringify({
+      resetEpoch: 0,
+      progress: tabAPart.nodeProgress['k2-counting-place-value'],
+    }),
+    [`${PROGRESS_NODE_KEY_PREFIX}g35-fractions-decimals`]: JSON.stringify({
+      resetEpoch: 0,
+      progress: tabBPart.nodeProgress['g35-fractions-decimals'],
+    }),
+  });
+  assert(
+    shardReconstructed !== null &&
+      shardReconstructed.xp === 30 &&
+      shardReconstructed.nodeProgress['k2-counting-place-value']?.lab2dDone === true &&
+      shardReconstructed.nodeProgress['g35-fractions-decimals']?.lab2dDone === true,
+    `Sharded reconstruction expected 30 XP for disjoint concurrent writes, got ${shardReconstructed?.xp}`
+  );
+
+  const shardDuplicate = reconcileDurableProgressFromKeyMap({
+    [`${PROGRESS_CLAIM_KEY_PREFIX}k2-counting-place-value:lab2dDone`]: JSON.stringify({ resetEpoch: 0 }),
+  });
+  assert(
+    shardDuplicate !== null && shardDuplicate.xp === 15,
+    `Sharded duplicate claim expected 15 XP, got ${shardDuplicate?.xp}`
+  );
+
+  const shardAfterReset = reconcileDurableProgressFromKeyMap({
+    [RESET_EPOCH_STORAGE_KEY]: JSON.stringify({ resetEpoch: 1, nonce: 1 }),
+    [PROGRESS_STORAGE_KEY]: serializeDurableProgressStorage(createResetDurableProgress(0)),
+    // Stale epoch-0 shard must be ignored when active epoch is 1
+    [`${PROGRESS_CLAIM_KEY_PREFIX}k2-counting-place-value:lab2dDone`]: JSON.stringify({ resetEpoch: 0 }),
+  });
+  assert(
+    shardAfterReset !== null && shardAfterReset.resetEpoch === 1 && shardAfterReset.xp === 0,
+    `Epoch-1 reset must ignore stale epoch-0 shards, got xp=${shardAfterReset?.xp}`
+  );
+
+  // Unit-fraction guided + transfer progression
+  assert(
+    GUIDED_UNIT_FRACTION_ITEM.choices.length === 3 &&
+      FRACTION_TRANSFER_ITEMS.length >= 2 &&
+      FRACTION_TRANSFER_ITEMS.every(
+        (it) =>
+          it.contextBadge !== GUIDED_UNIT_FRACTION_ITEM.contextBadge &&
+          !it.prompt.includes('1/4') &&
+          !it.prompt.includes('1/6')
+      ),
+    'Transfer items must use fresh denominators and contexts distinct from guided comparison'
+  );
+
+  let ftState = migrateSaveState(DEFAULT_SAVE);
+  ftState = setFractionTransferStagePure(ftState, 'transfer');
+  assert(
+    getFractionTransferState(ftState.nodeProgress).stage === 'guided',
+    'Cannot enter unaided transfer before correcting guided comparison'
+  );
+
+  ftState = setFractionTransferStagePure(ftState, 'guided');
+  const guidedWrong = submitGuidedUnitFractionPure(ftState, 1);
+  ftState = guidedWrong.state;
+  assert(
+    !guidedWrong.correct &&
+      getFractionTransferState(ftState.nodeProgress).assistedPracticeCount === 1 &&
+      !getFractionTransferState(ftState.nodeProgress).guidedCorrected,
+    'Wrong guided unit-fraction attempt must record assisted practice without marking guidedCorrected'
+  );
+
+  const guidedFix = submitGuidedUnitFractionPure(ftState, GUIDED_UNIT_FRACTION_ITEM.correctIndex);
+  ftState = guidedFix.state;
+  assert(
+    guidedFix.correct && getFractionTransferState(ftState.nodeProgress).guidedCorrected === true,
+    'Correcting guided unit-fraction comparison must unlock Stage 3'
+  );
+
+  ftState = setFractionTransferStagePure(ftState, 'transfer');
+  ftState = requestFractionTransferHintPure(ftState);
+  const hintedAttempt = submitFractionTransferAttemptPure(
+    ftState,
+    FRACTION_TRANSFER_ITEMS[0].correctIndex
+  );
+  ftState = hintedAttempt.state;
+  assert(
+    hintedAttempt.outcome === 'assisted_practice_recorded' &&
+      getFractionTransferState(ftState.nodeProgress).transferVerified === false &&
+      getFractionTransferState(ftState.nodeProgress).assistedPracticeCount === 2,
+    'Hinted transfer item must record assisted practice and NOT award unaided transfer evidence'
+  );
+
+  ftState = nextFractionTransferItemPure(ftState);
+  const freshCorrect = submitFractionTransferAttemptPure(
+    ftState,
+    FRACTION_TRANSFER_ITEMS[1].correctIndex
+  );
+  ftState = freshCorrect.state;
+  assert(
+    freshCorrect.outcome === 'transfer_earned' &&
+      getFractionTransferState(ftState.nodeProgress).transferVerified === true &&
+      ftState.claimedRewards[FRACTION_TRANSFER_CLAIM_KEY] === true &&
+      computeXpFromClaimedRewards(ftState.claimedRewards) === 0,
+    'Unhinted first attempt on fresh item must earn transferVerified once while preserving XP/star semantics'
+  );
+
+  ftState = nextFractionTransferItemPure(ftState);
+  const repeatEarn = submitFractionTransferAttemptPure(
+    ftState,
+    FRACTION_TRANSFER_ITEMS[2].correctIndex
+  );
+  assert(
+    repeatEarn.outcome === 'already_earned' &&
+      getFractionTransferState(repeatEarn.state.nodeProgress).transferVerified === true,
+    'Transfer evidence must remain idempotent once earned'
   );
 
   console.log(

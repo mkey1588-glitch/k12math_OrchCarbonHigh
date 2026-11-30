@@ -812,7 +812,7 @@ const FractionPizzaBarsLab: React.FC<{
     <div className="space-y-4">
       {/* Visual Mode Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10" role="group" aria-label="Fraction representation mode">
+        <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-900 border border-white/10" role="group" aria-label="Fraction representation mode">
           {(
             [
               { id: 'bars', label: 'Fraction Bars' },

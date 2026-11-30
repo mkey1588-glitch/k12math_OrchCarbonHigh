@@ -5,6 +5,10 @@ import { ElementaryLabRenderer } from './labs/ElementaryLabs';
 import { MiddleSchoolLabRenderer } from './labs/MiddleSchoolLabs';
 import { HighSchoolLabRenderer } from './labs/HighSchoolLabs';
 import { soundEngine } from '../../audio/soundEngine';
+import {
+  FractionTransferFlow,
+  FractionTransferHandlers,
+} from './FractionTransferFlow';
 
 export interface ValidatedDiscoveryState {
   done: boolean;
@@ -15,9 +19,15 @@ interface Lab2DPanelProps {
   node: MathNode;
   isDone: boolean;
   onMarkDone: () => void;
+  fractionTransfer?: FractionTransferHandlers;
 }
 
-export const Lab2DPanel: React.FC<Lab2DPanelProps> = ({ node, isDone, onMarkDone }) => {
+export const Lab2DPanel: React.FC<Lab2DPanelProps> = ({
+  node,
+  isDone,
+  onMarkDone,
+  fractionTransfer,
+}) => {
   const [checkedPrompts, setCheckedPrompts] = useState<Record<number, boolean>>({});
   const [validatedPrompts, setValidatedPrompts] = useState<ValidatedDiscoveryState[] | null>(null);
 
@@ -31,35 +41,8 @@ export const Lab2DPanel: React.FC<Lab2DPanelProps> = ({ node, isDone, onMarkDone
     setCheckedPrompts((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
-  return (
+  const interactiveLabAndDiscovery = (
     <div className="space-y-5">
-      <div className="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-amber-400/20">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
-            <FlaskConical className="w-4 h-4" />
-            <span>2D Interactive Animation Laboratory</span>
-          </div>
-          <h2 className="text-lg font-bold text-white mt-0.5">{node.lab2d.title}</h2>
-          <p className="text-xs text-slate-300 mt-1">{node.lab2d.instructions}</p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            soundEngine.playSuccessChord(1);
-            onMarkDone();
-          }}
-          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 border transition cursor-pointer ${
-            isDone
-              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-              : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/40'
-          }`}
-        >
-          <CheckCircle2 className="w-4 h-4" />
-          <span>{isDone ? 'Lab Exploration Recorded (+15 XP)' : 'Record Lab Exploration (+15 XP)'}</span>
-        </button>
-      </div>
-
       {/* Main Interactive Lab Canvas/SVG */}
       <div className="glass-card rounded-2xl p-4 sm:p-5">
         <ElementaryLabRenderer kind={node.lab2d.kind} onDiscoveryUpdate={handleDiscoveryUpdate} />
@@ -143,6 +126,45 @@ export const Lab2DPanel: React.FC<Lab2DPanelProps> = ({ node, isDone, onMarkDone
           })}
         </div>
       </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-5">
+      <div className="glass-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-amber-400/20">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-amber-300">
+            <FlaskConical className="w-4 h-4" />
+            <span>2D Interactive Animation Laboratory</span>
+          </div>
+          <h2 className="text-lg font-bold text-white mt-0.5">{node.lab2d.title}</h2>
+          <p className="text-xs text-slate-300 mt-1">{node.lab2d.instructions}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundEngine.playSuccessChord(1);
+            onMarkDone();
+          }}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shrink-0 border transition cursor-pointer ${
+            isDone
+              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+              : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border-amber-400/40'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{isDone ? 'Lab Exploration Recorded (+15 XP)' : 'Record Lab Exploration (+15 XP)'}</span>
+        </button>
+      </div>
+
+      {fractionTransfer ? (
+        <FractionTransferFlow transfer={fractionTransfer}>
+          {interactiveLabAndDiscovery}
+        </FractionTransferFlow>
+      ) : (
+        interactiveLabAndDiscovery
+      )}
     </div>
   );
 };

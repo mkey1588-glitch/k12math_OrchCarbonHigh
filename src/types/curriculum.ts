@@ -187,6 +187,16 @@ export interface ChallengeQuestion {
   explanation: string;
 }
 
+export interface FractionTransferState {
+  stage: 'explore' | 'guided' | 'transfer';
+  assistedPracticeCount: number;
+  guidedCorrected: boolean;
+  currentItemIndex: number;
+  currentItemHinted: boolean;
+  currentItemWrongAttempted: boolean;
+  transferVerified: boolean;
+}
+
 export interface NodeProgress {
   stars: 0 | 1 | 2 | 3;
   arcadeStars: 0 | 1 | 2 | 3;
@@ -196,6 +206,7 @@ export interface NodeProgress {
   studio3dDone: boolean;
   questDone: boolean;
   solvedQuestIds: string[];
+  fractionTransfer?: FractionTransferState;
 }
 
 export interface TopicAccessResult {
