@@ -12,6 +12,8 @@ import { getTopicAccess } from '../data/dependencyEdges';
 import { soundEngine } from '../audio/soundEngine';
 
 export const STORAGE_KEY = 'numina_k12_save_v1';
+export const MODE_STORAGE_KEY = 'numina_k12_mode_v1';
+export const MODE_SYNC_CHANNEL = 'numina_k12_mode_sync';
 const LEGACY_FALLBACK_KEY = 'numina_k12_save';
 export const CURRENT_SCHEMA_VERSION = 2;
 
@@ -573,9 +575,47 @@ export function resolveUrlNavigation(
   }
 }
 
+export function parseExplicitModeStorage(rawMode: string | null | undefined): boolean | null {
+  if (!rawMode) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawMode);
+    if (typeof parsed === 'boolean') return parsed;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      typeof (parsed as { explorerMode?: unknown }).explorerMode === 'boolean'
+    ) {
+      return (parsed as { explorerMode: boolean }).explorerMode;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function serializeExplicitModeStorage(
+  explorerMode: boolean,
+  updatedAt = Date.now()
+): string {
+  return JSON.stringify({ explorerMode, updatedAt });
+}
+
+export function serializeOrdinarySaveState(
+  state: GameSaveState,
+  rawExplicitMode?: string | null
+): string {
+  const explicitMode = parseExplicitModeStorage(rawExplicitMode);
+  const effectiveState =
+    explicitMode !== null && explicitMode !== state.explorerMode
+      ? { ...state, explorerMode: explicitMode }
+      : state;
+  return JSON.stringify(effectiveState);
+}
+
 export function resolveInitialLoad(
   rawStorage: string | null,
-  search: string
+  search: string,
+  rawExplicitMode?: string | null
 ): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
   let base: GameSaveState = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
   let isLegacyV1Save = false;
@@ -595,9 +635,34 @@ export function resolveInitialLoad(
     }
   }
 
+  const explicitMode = parseExplicitModeStorage(rawExplicitMode);
+  if (explicitMode !== null) {
+    base = setExplorerModePure(base, explicitMode).state;
+  }
+
   return resolveUrlNavigation(search, base, {
     preserveSavedArenaWhenNoUrlParams: isLegacyV1Save,
   });
+}
+
+function readStoredExplicitMode(): boolean | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return parseExplicitModeStorage(window.localStorage.getItem(MODE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function broadcastExplicitMode(explorerMode: boolean): void {
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel(MODE_SYNC_CHANNEL);
+    channel.postMessage({ type: 'EXPLORER_MODE_CHANGED', explorerMode });
+    channel.close();
+  } catch {
+    // ignore broadcast channel errors
+  }
 }
 
 function loadInitialStateWithGate(): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
@@ -606,13 +671,16 @@ function loadInitialStateWithGate(): { state: GameSaveState; blockedGate: Campai
   }
 
   let raw: string | null = null;
+  let rawMode: string | null = null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
+    rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
   } catch {
     raw = null;
+    rawMode = null;
   }
 
-  return resolveInitialLoad(raw, window.location.search);
+  return resolveInitialLoad(raw, window.location.search, rawMode);
 }
 
 export function useGameStore() {
@@ -624,14 +692,94 @@ export function useGameStore() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  // Ordinary session/progress writes never overwrite explicit cross-tab mode authority
   useEffect(() => {
     soundEngine.setMuted(state.audioMuted);
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
+      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(state, rawMode));
     } catch {
       // ignore storage quota errors
     }
   }, [state]);
+
+  const applyIncomingExplorerMode = useCallback((nextExplorer: boolean) => {
+    const curr = stateRef.current;
+    if (curr.explorerMode === nextExplorer) {
+      if (!nextExplorer && curr.session.activeArenaNodeId) {
+        const res = setExplorerModePure(curr, false);
+        if (res.state.session.activeArenaNodeId !== curr.session.activeArenaNodeId) {
+          stateRef.current = res.state;
+          setState(res.state);
+          setCampaignGateAlert(res.blockedGate);
+        }
+      }
+      return;
+    }
+    const res = setExplorerModePure(curr, nextExplorer);
+    stateRef.current = res.state;
+    setState(res.state);
+    setCampaignGateAlert(res.blockedGate);
+  }, []);
+
+  // Synchronize explicit mode changes across browser tabs (storage event, BroadcastChannel, focus)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === MODE_STORAGE_KEY) {
+        const nextMode = parseExplicitModeStorage(e.newValue);
+        if (nextMode !== null) {
+          applyIncomingExplorerMode(nextMode);
+        }
+      } else if (e.key === null) {
+        applyIncomingExplorerMode(DEFAULT_SAVE.explorerMode);
+      }
+    };
+
+    const syncFromStorage = () => {
+      const storedMode = readStoredExplicitMode();
+      if (storedMode !== null) {
+        applyIncomingExplorerMode(storedMode);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromStorage();
+      }
+    };
+
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('focus', syncFromStorage);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(MODE_SYNC_CHANNEL);
+        channel.onmessage = (ev: MessageEvent) => {
+          if (
+            ev.data &&
+            typeof ev.data === 'object' &&
+            ev.data.type === 'EXPLORER_MODE_CHANGED' &&
+            typeof ev.data.explorerMode === 'boolean'
+          ) {
+            applyIncomingExplorerMode(ev.data.explorerMode);
+          }
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('focus', syncFromStorage);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      channel?.close();
+    };
+  }, [applyIncomingExplorerMode]);
 
   const getNodeProgress = useCallback(
     (nodeId: string): NodeProgress => {
@@ -680,24 +828,71 @@ export function useGameStore() {
   );
 
   const updateSession = useCallback((patch: Partial<SessionState>) => {
-    setState((prev) => ({
-      ...prev,
+    const storedMode = readStoredExplicitMode();
+    let base = stateRef.current;
+    let nextGate: CampaignGateAlert | null | undefined;
+
+    if (storedMode !== null && storedMode !== base.explorerMode) {
+      const reconciled = setExplorerModePure(base, storedMode);
+      base = reconciled.state;
+      nextGate = reconciled.blockedGate;
+    }
+
+    let nextState: GameSaveState = {
+      ...base,
       session: {
-        ...prev.session,
+        ...base.session,
         ...patch,
       },
-    }));
+    };
+
+    const arenaId = nextState.session.activeArenaNodeId;
+    if (arenaId && !nextState.explorerMode) {
+      const access = getTopicAccess(arenaId, nextState.nodeProgress, false, NODE_BY_ID);
+      if (!access.unlocked) {
+        nextGate = buildBlockedGate(arenaId, access.nextActionablePrereqId);
+        nextState = {
+          ...nextState,
+          session: {
+            ...nextState.session,
+            selectedNodeId: arenaId,
+            activeArenaNodeId: null,
+          },
+        };
+      }
+    }
+
+    stateRef.current = nextState;
+    setState(nextState);
+    if (nextGate !== undefined) {
+      setCampaignGateAlert(nextGate);
+    }
   }, []);
 
   const toggleExplorerMode = useCallback(() => {
-    const res = setExplorerModePure(stateRef.current, !stateRef.current.explorerMode);
+    const authoritativeCurrent = readStoredExplicitMode() ?? stateRef.current.explorerMode;
+    const nextExplorer = !authoritativeCurrent;
+    const res = setExplorerModePure(stateRef.current, nextExplorer);
+    const serializedMode = serializeExplicitModeStorage(nextExplorer);
+    try {
+      window.localStorage.setItem(MODE_STORAGE_KEY, serializedMode);
+      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(res.state, serializedMode));
+    } catch {
+      // ignore storage quota errors
+    }
+    broadcastExplicitMode(nextExplorer);
     stateRef.current = res.state;
     setState(res.state);
     setCampaignGateAlert(res.blockedGate);
   }, []);
 
   const applyUrlNavigation = useCallback((search: string) => {
-    const res = resolveUrlNavigation(search, stateRef.current);
+    const storedMode = readStoredExplicitMode();
+    const base =
+      storedMode !== null && storedMode !== stateRef.current.explorerMode
+        ? setExplorerModePure(stateRef.current, storedMode).state
+        : stateRef.current;
+    const res = resolveUrlNavigation(search, base);
     stateRef.current = res.state;
     setState(res.state);
     setCampaignGateAlert(res.blockedGate);
@@ -726,6 +921,14 @@ export function useGameStore() {
       hasSeenWelcome: true,
       session: { ...DEFAULT_SESSION },
     };
+    const serializedMode = serializeExplicitModeStorage(DEFAULT_SAVE.explorerMode);
+    try {
+      window.localStorage.setItem(MODE_STORAGE_KEY, serializedMode);
+      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(resetState, serializedMode));
+    } catch {
+      // ignore storage quota errors
+    }
+    broadcastExplicitMode(DEFAULT_SAVE.explorerMode);
     stateRef.current = resetState;
     setState(resetState);
     setCampaignGateAlert(null);

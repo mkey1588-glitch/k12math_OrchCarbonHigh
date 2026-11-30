@@ -20,6 +20,7 @@ import {
   NodeProgress,
 } from '../../types/curriculum';
 import { evaluateTactileQuest } from '../../data/scenarioEvaluators';
+import { evaluateQuestCalibration } from '../../data/mathModels';
 import { generateChallengeQuestion } from '../../challenges/questionGenerators';
 import { getTopicAccess, getUnlockEdges } from '../../data/dependencyEdges';
 import { NODE_BY_ID } from '../../data/curriculumIndex';
@@ -64,7 +65,7 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
   const [stageIdx, setStageIdx] = useState(
     Math.min(Math.max(0, initialStageIdx), Math.max(0, node.tactileQuests.length - 1))
   );
-  const [showQuestHint, setShowQuestHint] = useState(cognitiveDepth === 'sprout');
+  const [showQuestHint, setShowQuestHint] = useState(false);
   const [questFeedback, setQuestFeedback] = useState<{ ok: boolean; msg: string } | null>(null);
 
   const stage = node.tactileQuests[stageIdx] ?? node.tactileQuests[0];
@@ -87,14 +88,33 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
     st.controls.forEach((c) => (init[c.id] = c.initial));
     setQuestVals(init);
     setQuestFeedback(null);
-    setShowQuestHint(cognitiveDepth === 'sprout');
-  }, [node, stageIdx, cognitiveDepth]);
+    setShowQuestHint(false);
+  }, [node, stageIdx]);
 
   const currentQuestOutput = evaluateTactileQuest(stage.evaluatorKey, questVals);
-  const diffFromTarget = Math.abs(currentQuestOutput - stage.targetValue);
-  const closenessPct = Math.max(
-    5,
-    Math.min(100, Math.round(100 - (diffFromTarget / (Math.abs(stage.targetValue) + 10)) * 100))
+  let zeroTargetRefScale = 10;
+  if (Math.abs(stage.targetValue) <= 1e-9) {
+    const sampleInputs: Array<Record<string, number>> = [questVals];
+    const minMap: Record<string, number> = {};
+    const maxMap: Record<string, number> = {};
+    const initMap: Record<string, number> = {};
+    for (const c of stage.controls) {
+      minMap[c.id] = c.min;
+      maxMap[c.id] = c.max;
+      initMap[c.id] = c.initial;
+    }
+    sampleInputs.push(minMap, maxMap, initMap);
+    const diffs = sampleInputs.map((vals) =>
+      Math.abs(evaluateTactileQuest(stage.evaluatorKey, vals) - stage.targetValue)
+    );
+    zeroTargetRefScale = Math.max(1, ...diffs);
+  }
+  const calibration = evaluateQuestCalibration(
+    currentQuestOutput,
+    stage.targetValue,
+    stage.tolerance,
+    stage.unit,
+    zeroTargetRefScale
   );
 
   const solvedCount = node.tactileQuests.filter((q) =>
@@ -102,8 +122,7 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
   ).length;
 
   const checkTactileQuest = () => {
-    const hit = diffFromTarget <= stage.tolerance;
-    if (hit) {
+    if (calibration.withinTolerance) {
       soundEngine.playSuccessChord(stageIdx + 1);
       onQuestStageSolved(stage.id, node.tactileQuests.length);
       setQuestFeedback({
@@ -115,7 +134,7 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
       setShowQuestHint(true);
       setQuestFeedback({
         ok: false,
-        msg: `Incorrect calibration: current output is ${currentQuestOutput} ${stage.unit} (Target: ${stage.targetValue} ${stage.unit}). Adjust the controls and try again!`,
+        msg: `Incorrect calibration: current output is ${currentQuestOutput} ${stage.unit} vs. target ${stage.targetValue} ${stage.unit} (${calibration.errorLabel}). Adjust the controls and try again!`,
       });
     }
   };
@@ -413,15 +432,19 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
             </div>
 
             {/* Live Calibration Gauge */}
-            <div className="lg:col-span-5 rounded-2xl bg-slate-950/90 border border-white/10 p-5 flex flex-col items-center justify-center gap-4 text-center">
+            <div
+              role="status"
+              aria-label={`Live Simulation Gauge: current ${currentQuestOutput} ${stage.unit}, target ${stage.targetValue} ${stage.unit}, ${calibration.errorLabel}`}
+              className="lg:col-span-5 rounded-2xl bg-slate-950/90 border border-white/10 p-5 flex flex-col items-center justify-center gap-4 text-center"
+            >
               <div className="text-xs uppercase tracking-wider text-slate-400">Live Simulation Gauge</div>
               <div className="relative w-40 h-40 rounded-full border-8 border-slate-800 flex flex-col items-center justify-center shadow-inner">
                 <div
                   className="absolute inset-0 rounded-full border-8 border-transparent transition-all duration-300"
                   style={{
-                    borderTopColor: diffFromTarget <= stage.tolerance ? '#34d399' : '#22d3ee',
-                    borderRightColor: closenessPct > 50 ? '#a855f7' : 'transparent',
-                    transform: `rotate(${(closenessPct / 100) * 360}deg)`,
+                    borderTopColor: calibration.withinTolerance ? '#34d399' : '#22d3ee',
+                    borderRightColor: calibration.gaugeFillPct > 50 ? '#a855f7' : 'transparent',
+                    transform: `rotate(${(calibration.gaugeFillPct / 100) * 360}deg)`,
                   }}
                 />
                 <div className="text-2xl font-extrabold font-mono text-white">
@@ -429,22 +452,31 @@ export const GameChallengePanel: React.FC<GameChallengePanelProps> = ({
                 </div>
                 <div className="text-[11px] text-cyan-300">{stage.unit}</div>
               </div>
-              <div className="w-full space-y-1 text-xs">
-                <div className="flex justify-between text-slate-400">
+              <div className="w-full space-y-1.5 text-xs">
+                <div className="flex justify-between gap-2 text-slate-400">
                   <span>
                     Target: {stage.targetValue} {stage.unit}
                   </span>
-                  <span className="text-cyan-300 font-mono">{closenessPct}% Aligned</span>
+                  <span
+                    className={`font-mono font-semibold ${
+                      calibration.withinTolerance ? 'text-emerald-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {calibration.errorLabel}
+                  </span>
                 </div>
                 <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full transition-all duration-300 ${
-                      diffFromTarget <= stage.tolerance
+                      calibration.withinTolerance
                         ? 'bg-emerald-400'
                         : 'bg-gradient-to-r from-cyan-400 to-purple-400'
                     }`}
-                    style={{ width: `${closenessPct}%` }}
+                    style={{ width: `${calibration.gaugeFillPct}%` }}
                   />
+                </div>
+                <div className="text-[11px] text-slate-300 font-mono">
+                  {calibration.detailLabel}
                 </div>
               </div>
             </div>

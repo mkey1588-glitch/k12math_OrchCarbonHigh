@@ -308,8 +308,9 @@ export const NODES_G35: MathNode[] = [
       {
         id: 'g35-frc-q1',
         title: 'Match 2/3 Using Sixths',
-        story: 'A recipe calls for 2/3 cup of nectar, but you only have a 1/6-cup scoop! How many 1/6 scoops equal 2/3?',
-        targetDescription: 'Match target = 66.7% (4/6 = 2/3)',
+        story:
+          'A recipe calls for 2/3 cup of nectar, and your measuring scoop holds 1/6 cup. Set how many 1/6-cup scoops measure 2/3 cup!',
+        targetDescription: 'Target amount: 2/3 cup using 1/6-cup scoops (66.7%)',
         controls: [
           { id: 'scoops', label: '1/6-Cup Scoops', min: 1, max: 6, step: 1, initial: 2, unit: 'scoops' },
         ],
@@ -317,8 +318,8 @@ export const NODES_G35: MathNode[] = [
         targetValue: 66.7,
         tolerance: 0.6,
         unit: '%',
-        hint: 'Multiply top and bottom of 2/3 by 2 to turn thirds into sixths!',
-        successInsight: '4/6 = 2/3! Doubling the number of cuts doubles the number of pieces.',
+        hint: 'Multiply numerator and denominator of 2/3 by 2 to rewrite thirds as sixths: (2 × 2)/(3 × 2) = 4/6, which takes 4 scoops of 1/6 cup.',
+        successInsight: '4/6 = 2/3! Four 1/6-cup scoops match 2/3 cup — doubling the cuts doubles the pieces.',
       },
       {
         id: 'g35-frc-q2',

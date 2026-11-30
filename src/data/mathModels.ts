@@ -195,6 +195,88 @@ export const FRACTION_LAB_MODEL = {
   },
 };
 
+export interface QuestCalibrationFeedback {
+  absError: number;
+  relativeErrorPct: number | null;
+  withinTolerance: boolean;
+  isExact: boolean;
+  errorLabel: string;
+  detailLabel: string;
+  gaugeFillPct: number;
+}
+
+function formatCleanNum(n: number): string {
+  return Number(n.toFixed(4)).toString();
+}
+
+export function evaluateQuestCalibration(
+  currentOutput: number,
+  targetValue: number,
+  tolerance: number,
+  unit: string,
+  zeroTargetReferenceScale = 10
+): QuestCalibrationFeedback {
+  const rawAbsError = Math.abs(currentOutput - targetValue);
+  const isExact = rawAbsError < 1e-9;
+  const absError = isExact ? 0 : Number(rawAbsError.toFixed(6));
+  const withinTolerance = rawAbsError <= tolerance + 1e-9;
+  const unitSuffix = unit.trim() ? ` ${unit.trim()}` : '';
+
+  if (Math.abs(targetValue) > 1e-9) {
+    const rawRelPct = isExact ? 0 : (rawAbsError / Math.abs(targetValue)) * 100;
+    const relativeErrorPct = isExact ? 0 : Number(rawRelPct.toFixed(4));
+    const relText = isExact
+      ? '0%'
+      : rawRelPct < 0.05
+        ? '<0.1%'
+        : `${rawRelPct.toFixed(1)}%`;
+    const errorLabel = `${relText} relative error`;
+    const detailLabel = isExact
+      ? `Exact match (0${unitSuffix} error)`
+      : `Absolute error: ${formatCleanNum(absError)}${unitSuffix}${
+          tolerance > 0 ? ` (tolerance ±${formatCleanNum(tolerance)}${unitSuffix})` : ''
+        }`;
+    const gaugeFillPct = isExact
+      ? 100
+      : Math.max(0, Math.min(100, Math.round(100 - rawRelPct)));
+    return {
+      absError,
+      relativeErrorPct,
+      withinTolerance,
+      isExact,
+      errorLabel,
+      detailLabel,
+      gaugeFillPct,
+    };
+  }
+
+  const safeScale = Math.max(
+    1e-6,
+    Number.isFinite(zeroTargetReferenceScale) && zeroTargetReferenceScale > 0
+      ? zeroTargetReferenceScale
+      : Math.max(absError, 1)
+  );
+  const errorLabel = `${formatCleanNum(absError)}${unitSuffix} absolute error`;
+  const detailLabel = isExact
+    ? `Exact match (0${unitSuffix})`
+    : tolerance > 0
+      ? `Pass tolerance: ±${formatCleanNum(tolerance)}${unitSuffix}`
+      : `Target: 0${unitSuffix} exact`;
+  const gaugeFillPct = isExact
+    ? 100
+    : Math.max(0, Math.min(100, Math.round((1 - absError / safeScale) * 100)));
+
+  return {
+    absError,
+    relativeErrorPct: null,
+    withinTolerance,
+    isExact,
+    errorLabel,
+    detailLabel,
+    gaugeFillPct,
+  };
+}
+
 export interface Scene3DStateDescription {
   headline: string;
   details: string;
@@ -327,8 +409,8 @@ export function describe3DSceneState(
     case 'calculus-3d-surface-revolution':
     default: {
       const mode = Math.round(params.mode ?? 0);
-      const slices = Math.round(params.slices ?? 14);
-      const sweep = Math.round(params.sweep ?? 285);
+      const slices = Math.round(params.slices ?? 16);
+      const sweep = Math.round(params.sweep ?? 280);
       if (mode === 1) {
         return {
           headline: '3D Convex Bowl z = 0.15(x² + z²)',
@@ -338,10 +420,14 @@ export function describe3DSceneState(
       }
       const diskVol = INTEGRATION_MODEL.diskSolidVolume(3, slices, sweep);
       const exactVol = INTEGRATION_MODEL.exactSolidVolume(3, sweep);
+      const exactFormula =
+        sweep === 360
+          ? `(360/360)·π∫₀³ f(x)² dx = π∫₀³ f(x)² dx = ${exactVol.toFixed(2)}`
+          : `(${sweep}/360)·π∫₀³ f(x)² dx = ${exactVol.toFixed(2)}`;
       return {
-        headline: `Solid of Revolution: ${INTEGRATION_MODEL.formulaText}`,
-        details: `${slices} cylindrical disks swept ${sweep}° around X-axis over [0, 3]`,
-        mathSummary: `Disk Volume ≈ ${diskVol.toFixed(2)} • Exact π∫₀³ f(x)² dx = ${exactVol.toFixed(2)}`,
+        headline: `Solid of Revolution: ${INTEGRATION_MODEL.formulaText} (θ = ${sweep}°)`,
+        details: `${slices} cylindrical disks swept θ = ${sweep}° (${sweep}/360 turn) around X-axis over [0, 3]`,
+        mathSummary: `Disk Volume ≈ ${diskVol.toFixed(2)} • Exact V(${sweep}°) = ${exactFormula}`,
       };
     }
   }

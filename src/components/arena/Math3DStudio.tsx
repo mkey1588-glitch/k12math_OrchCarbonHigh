@@ -71,7 +71,7 @@ function getSlidersForScene(kind: Scene3DKind, defaults?: Record<string, number>
     case 'conic-sections-3d':
       return [
         { id: 'tilt', label: 'Plane Tilt (°)', min: 0, max: 80, step: 5, defaultVal: defaults?.tilt ?? 25 },
-        { id: 'offset', label: 'Plane Height', min: -2, max: 2.5, step: 0.25, defaultVal: defaults?.offset ?? 1.2 },
+        { id: 'offset', label: 'Plane Height', min: -2, max: 2.5, step: 0.1, defaultVal: defaults?.offset ?? 1.2 },
       ];
     case 'phasor-helix-3d':
       return [
@@ -87,8 +87,8 @@ function getSlidersForScene(kind: Scene3DKind, defaults?: Record<string, number>
     default:
       return [
         { id: 'mode', label: 'Mode (0=Solid of Rev, 1=Gradient Bowl)', min: 0, max: 1, step: 1, defaultVal: defaults?.mode ?? 0 },
-        { id: 'slices', label: 'Disk Slices', min: 4, max: 28, step: 2, defaultVal: defaults?.slices ?? 14 },
-        { id: 'sweep', label: '3D Sweep (°)', min: 30, max: 360, step: 15, defaultVal: defaults?.sweep ?? 285 },
+        { id: 'slices', label: 'Disk Slices', min: 4, max: 28, step: 2, defaultVal: defaults?.slices ?? 16 },
+        { id: 'sweep', label: '3D Sweep (°)', min: 20, max: 360, step: 10, defaultVal: defaults?.sweep ?? 280 },
       ];
   }
 }
@@ -353,8 +353,8 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
     } else {
       // calculus-3d-surface-revolution derived from shared INTEGRATION_MODEL.f(x)
       const mode = Math.round(params.mode ?? 0);
-      const slices = Math.round(params.slices ?? 14);
-      const sweepRad = ((params.sweep ?? 285) * Math.PI) / 180;
+      const slices = Math.round(params.slices ?? 16);
+      const sweepRad = ((params.sweep ?? 280) * Math.PI) / 180;
       if (mode === 0) {
         for (let i = 0; i < slices; i++) {
           const x = ((i + 0.5) / slices) * 3.0;
@@ -510,19 +510,28 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
       );
     }
     if (kind === 'calculus-3d-surface-revolution') {
-      const slices = Math.round(params.slices ?? 14);
+      const slices = Math.round(params.slices ?? 16);
+      const sweep = Math.round(params.sweep ?? 280);
+      const exactVol = INTEGRATION_MODEL.exactSolidVolume(3, sweep);
       const dx = 3 / slices;
       return (
-        <svg viewBox="0 0 380 220" className="w-full h-72" aria-label="2D Solid of Revolution profile schematic">
-          <line x1={30} y1={110} x2={350} y2={110} stroke="#475569" strokeWidth={1.5} />
+        <svg
+          viewBox="0 0 380 220"
+          className="w-full h-72"
+          aria-label={`2D Solid of Revolution profile schematic: ${slices} slices swept ${sweep}°, exact volume ${exactVol.toFixed(2)}`}
+        >
+          <text x={190} y={24} fill="#22d3ee" fontSize={12} fontWeight="bold" textAnchor="middle">
+            θ = {sweep}° ({sweep}/360) • V({sweep}°) = {exactVol.toFixed(2)}
+          </text>
+          <line x1={30} y1={115} x2={350} y2={115} stroke="#475569" strokeWidth={1.5} />
           {Array.from({ length: slices }).map((_, i) => {
             const x = (i + 0.5) * dx;
-            const r = INTEGRATION_MODEL.f(x) * 22;
+            const r = INTEGRATION_MODEL.f(x) * 20;
             return (
               <rect
                 key={i}
                 x={40 + i * (280 / slices)}
-                y={110 - r}
+                y={115 - r}
                 width={Math.max(2, 280 / slices - 2)}
                 height={r * 2}
                 fill={i % 2 === 0 ? 'rgba(34,211,238,0.45)' : 'rgba(168,85,247,0.45)'}
@@ -687,9 +696,11 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
 
             {sliderDefs.map((def) => {
               const v = params[def.id] ?? def.defaultVal;
+              const isAngle = def.id === 'sweep' || def.id === 'tilt';
+              const displayVal = isAngle ? `${v}°` : `${v}`;
               return (
                 <label key={def.id} htmlFor={`studio3d-${def.id}`} className="block text-xs text-slate-200">
-                  {def.label}: <strong className="text-cyan-300 font-mono">{v}</strong>
+                  {def.label}: <strong className="text-cyan-300 font-mono">{displayVal}</strong>
                   <input
                     id={`studio3d-${def.id}`}
                     type="range"
@@ -698,6 +709,10 @@ export const Math3DStudio: React.FC<Math3DStudioProps> = ({ node, isDone, onMark
                     step={def.step}
                     value={v}
                     aria-label={def.label}
+                    aria-valuemin={def.min}
+                    aria-valuemax={def.max}
+                    aria-valuenow={v}
+                    aria-valuetext={displayVal}
                     onChange={(e) => {
                       const nextVal = Number(e.target.value);
                       setParams((prev) => {

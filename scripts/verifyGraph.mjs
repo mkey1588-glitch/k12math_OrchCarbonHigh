@@ -28,9 +28,11 @@ await build({
         INTEGRATION_RULES,
         FRACTION_LAB_MODEL,
         describe3DSceneState,
+        evaluateQuestCalibration,
       } from './src/data/mathModels.ts';
       export {
         DEFAULT_SAVE,
+        MODE_STORAGE_KEY,
         migrateSaveState,
         recordParticipationPure,
         recordQuestStagePure,
@@ -40,6 +42,9 @@ await build({
         setExplorerModePure,
         resolveUrlNavigation,
         resolveInitialLoad,
+        parseExplicitModeStorage,
+        serializeExplicitModeStorage,
+        serializeOrdinarySaveState,
       } from './src/state/useGameStore.ts';
     `,
     resolveDir: repoRoot,
@@ -69,7 +74,9 @@ try {
     INTEGRATION_RULES,
     FRACTION_LAB_MODEL,
     describe3DSceneState,
+    evaluateQuestCalibration,
     DEFAULT_SAVE,
+    MODE_STORAGE_KEY,
     migrateSaveState,
     recordParticipationPure,
     recordQuestStagePure,
@@ -79,6 +86,9 @@ try {
     setExplorerModePure,
     resolveUrlNavigation,
     resolveInitialLoad,
+    parseExplicitModeStorage,
+    serializeExplicitModeStorage,
+    serializeOrdinarySaveState,
   } = mod;
 
   const errors = [];
@@ -481,6 +491,128 @@ try {
       legacyV1Load.state.session.activeArenaNodeId === 'k2-addition-subtraction' &&
       legacyV1Load.state.session.activeDimension === 'lab2d',
     'Legacy v1 save initial load must preserve explorerMode and unlocked activeArenaNodeId'
+  );
+
+  // 7. Quest Calibration Math, 3D Swept Volume Formula, Non-Leaking Fraction Prompt & Cross-Tab Mode Sync
+  const fracM2Gauge = evaluateQuestCalibration(0.375, 0.75, 0.01, 'L');
+  assert(
+    fracM2Gauge.errorLabel === '50.0% relative error' && !fracM2Gauge.withinTolerance,
+    `Expected 50.0% relative error for 0.375 vs 0.75, got ${fracM2Gauge.errorLabel}`
+  );
+  const fracM3Gauge = evaluateQuestCalibration(0.52, 0.85, 0.001, 'L');
+  assert(
+    fracM3Gauge.errorLabel === '38.8% relative error' && !fracM3Gauge.withinTolerance,
+    `Expected 38.8% relative error for 0.52 vs 0.85, got ${fracM3Gauge.errorLabel}`
+  );
+  const exactHitGauge = evaluateQuestCalibration(0.75, 0.75, 0.01, 'L');
+  assert(
+    exactHitGauge.errorLabel === '0% relative error' &&
+      exactHitGauge.absError === 0 &&
+      exactHitGauge.withinTolerance === true &&
+      exactHitGauge.gaugeFillPct === 100,
+    `Expected 0% relative error on exact hit, got ${exactHitGauge.errorLabel}`
+  );
+  const withinTolGauge = evaluateQuestCalibration(4.54, 4.58, 0.08, 'approx');
+  assert(
+    withinTolGauge.withinTolerance === true && withinTolGauge.isExact === false,
+    'Non-exact hit within task tolerance must still pass'
+  );
+
+  // Zero-target quests produce finite absolute error in task units
+  const zeroTargetMiss = evaluateQuestCalibration(-9, 0, 0, 'kg gap', 24);
+  const zeroTargetExact = evaluateQuestCalibration(0, 0, 0, 'kg gap', 24);
+  assert(
+    zeroTargetMiss.relativeErrorPct === null &&
+      zeroTargetMiss.errorLabel === '9 kg gap absolute error' &&
+      Number.isFinite(zeroTargetMiss.gaugeFillPct) &&
+      !zeroTargetMiss.withinTolerance &&
+      zeroTargetExact.errorLabel === '0 kg gap absolute error' &&
+      zeroTargetExact.withinTolerance &&
+      zeroTargetExact.gaugeFillPct === 100,
+    `Zero-target calibration failed: miss=${zeroTargetMiss.errorLabel}, exact=${zeroTargetExact.errorLabel}`
+  );
+
+  // Integration 3D studio partial & full sweep formulas
+  const rev280 = describe3DSceneState('calculus-3d-surface-revolution', {
+    mode: 0,
+    slices: 16,
+    sweep: 280,
+  });
+  assert(
+    rev280.headline.includes('280°') &&
+      rev280.mathSummary.includes('(280/360)·π∫₀³ f(x)² dx = 24.08'),
+    `Unexpected 280° 3D integration summary: ${rev280.headline} | ${rev280.mathSummary}`
+  );
+  const rev360 = describe3DSceneState('calculus-3d-surface-revolution', {
+    mode: 0,
+    slices: 16,
+    sweep: 360,
+  });
+  assert(
+    rev360.headline.includes('360°') && rev360.mathSummary.includes('30.96'),
+    `Unexpected 360° 3D integration summary: ${rev360.headline} | ${rev360.mathSummary}`
+  );
+  assert(
+    INTEGRATION_MODEL.exactIntegral(3, 0) === 4.65,
+    '2D integration exact value over [0, 3] must remain 4.65'
+  );
+
+  // Fraction Mission 1 initial prompt must not leak 4/6 or 4 scoops before hint/feedback
+  const fracQ1 = NODE_BY_ID['g35-fractions-decimals'].tactileQuests[0];
+  const fracQ1InitialText = [
+    fracQ1.title,
+    fracQ1.story,
+    fracQ1.targetDescription,
+    ...fracQ1.controls.map((c) => c.label),
+  ].join(' ');
+  assert(
+    fracQ1InitialText.includes('2/3') &&
+      fracQ1InitialText.includes('1/6') &&
+      !/4\/6|\b4\s*scoops\b|\bfour\b/i.test(fracQ1InitialText),
+    `Fraction Mission 1 initial prompt leaked worked answer: ${fracQ1InitialText}`
+  );
+  assert(
+    fracQ1.hint.includes('4/6') && fracQ1.successInsight.includes('4/6'),
+    'Fraction Mission 1 worked answer must remain available in hint & post-answer insight'
+  );
+  const fracQ1Pass = evaluateQuestCalibration(
+    evaluateTactileQuest(fracQ1.evaluatorKey, { scoops: 4 }),
+    fracQ1.targetValue,
+    fracQ1.tolerance,
+    fracQ1.unit
+  );
+  assert(fracQ1Pass.withinTolerance === true, 'Submitting 4 scoops on Fraction Mission 1 must pass');
+
+  // Cross-tab explicit mode authority vs ordinary session writes
+  assert(Boolean(MODE_STORAGE_KEY), 'MODE_STORAGE_KEY must be defined');
+  const explicitFalseRaw = serializeExplicitModeStorage(false, 1000);
+  assert(parseExplicitModeStorage(explicitFalseRaw) === false, 'Failed to parse explicit false mode');
+
+  const tabBFreeState = resolveUrlNavigation(
+    '?topic=g35-fractions-decimals&step=lab2d',
+    migrateSaveState(DEFAULT_SAVE)
+  ).state;
+  // Tab A explicitly switches to Campaign (writes MODE_STORAGE_KEY=false); Tab B then does ordinary session write
+  const tabBOrdinaryWrite = serializeOrdinarySaveState(
+    {
+      ...tabBFreeState,
+      session: { ...tabBFreeState.session, activeDimension: 'learn' },
+    },
+    explicitFalseRaw
+  );
+  // Tab B cross-tab sync closes locked fraction arena
+  const tabBSynced = setExplorerModePure(tabBFreeState, false);
+  assert(
+    tabBSynced.state.explorerMode === false &&
+      tabBSynced.state.session.activeArenaNodeId === null &&
+      tabBSynced.blockedGate?.targetNodeId === 'g35-fractions-decimals',
+    'Cross-tab Campaign switch must close locked fraction topic in Tab B'
+  );
+  // Tab A reload after Tab B ordinary write still stays in Campaign mode
+  const tabAReloaded = resolveInitialLoad(tabBOrdinaryWrite, '', explicitFalseRaw);
+  assert(
+    tabAReloaded.state.explorerMode === false && tabAReloaded.state.session.activeArenaNodeId === null,
+    'Tab A reload must remain in Campaign mode after ordinary session writes from Tab B'
   );
 
   console.log(
