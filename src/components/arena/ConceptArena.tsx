@@ -11,6 +11,7 @@ import {
   Sprout,
   Wrench,
   Telescope,
+  Link2,
 } from 'lucide-react';
 import {
   ArenaDimension,
@@ -28,6 +29,7 @@ import { Math3DStudio } from './Math3DStudio';
 import { GameChallengePanel } from './GameChallengePanel';
 import { DependencyDrawer } from './DependencyDrawer';
 import { soundEngine } from '../../audio/soundEngine';
+import { buildTopicShareUrl } from '../../state/useGameStore';
 
 interface ConceptArenaProps {
   node: MathNode;
@@ -44,6 +46,7 @@ interface ConceptArenaProps {
   onBackToMap: () => void;
   onBackHistory: () => void;
   onTeleportNode: (nodeId: string) => void;
+  onShareLink?: (url: string) => void;
   onRecordParticipation: (dim: 'learnDone' | 'lab2dDone' | 'studio3dDone') => void;
   onQuestStageSolved: (stageId: string, totalStages: number) => void;
   onArcadeComplete: (score: number, stars: 0 | 1 | 2 | 3) => void;
@@ -64,6 +67,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
   onBackToMap,
   onBackHistory,
   onTeleportNode,
+  onShareLink,
   onRecordParticipation,
   onQuestStageSolved,
   onArcadeComplete,
@@ -187,6 +191,27 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
                 </button>
               ))}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                if (typeof window !== 'undefined') {
+                  const shareUrl = buildTopicShareUrl(window.location.href, node.id, dimension);
+                  try {
+                    void navigator.clipboard?.writeText(shareUrl);
+                  } catch {
+                    // ignore clipboard restrictions
+                  }
+                  onShareLink?.(shareUrl);
+                }
+              }}
+              aria-label={`Copy share link for ${node.title}`}
+              className="px-3 py-2 rounded-xl text-xs font-semibold border bg-slate-900/80 text-cyan-200 border-cyan-400/30 hover:bg-cyan-500/15 flex items-center gap-1.5 cursor-pointer transition"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Share Link</span>
+            </button>
 
             <button
               type="button"

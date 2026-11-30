@@ -35,6 +35,11 @@ await build({
         recordParticipationPure,
         recordQuestStagePure,
         recordArcadePure,
+        buildTopicShareUrl,
+        buildCanonicalUrl,
+        setExplorerModePure,
+        resolveUrlNavigation,
+        resolveInitialLoad,
       } from './src/state/useGameStore.ts';
     `,
     resolveDir: repoRoot,
@@ -69,6 +74,11 @@ try {
     recordParticipationPure,
     recordQuestStagePure,
     recordArcadePure,
+    buildTopicShareUrl,
+    buildCanonicalUrl,
+    setExplorerModePure,
+    resolveUrlNavigation,
+    resolveInitialLoad,
   } = mod;
 
   const errors = [];
@@ -277,6 +287,200 @@ try {
       legacyV1Earned.session.activeArenaNodeId === 'k2-addition-subtraction' &&
       legacyV1Earned.session.activeDimension === 'lab2d',
     'Legacy earned mastery & unlocked session restoration failed'
+  );
+
+  // 6. Shared-Link Resolution, Mode Authority & Explicit Persistence
+  const cleanShareUrl = buildTopicShareUrl(
+    'https://k12math-orchcarbonhigh.vercel.app/?mode=free',
+    'g35-fractions-decimals',
+    'lab2d'
+  );
+  assert(
+    cleanShareUrl ===
+      'https://k12math-orchcarbonhigh.vercel.app/?topic=g35-fractions-decimals&step=lab2d',
+    `Unexpected share URL: ${cleanShareUrl}`
+  );
+  assert(!cleanShareUrl.includes('mode='), 'New share URLs must NOT include mode param');
+
+  const canonicalArenaUrl = buildCanonicalUrl(
+    'https://k12math-orchcarbonhigh.vercel.app/?topic=g35-fractions-decimals&step=lab2d&mode=campaign',
+    { ...DEFAULT_SAVE.session, activeDimension: 'lab2d' },
+    'g35-fractions-decimals'
+  );
+  assert(
+    canonicalArenaUrl ===
+      'https://k12math-orchcarbonhigh.vercel.app/?topic=g35-fractions-decimals&step=lab2d',
+    `Unexpected canonical arena URL: ${canonicalArenaUrl}`
+  );
+
+  const canonicalHomeUrl = buildCanonicalUrl(
+    'https://k12math-orchcarbonhigh.vercel.app/?topic=g35-fractions-decimals&step=lab2d&mode=free',
+    DEFAULT_SAVE.session,
+    null
+  );
+  assert(
+    canonicalHomeUrl === 'https://k12math-orchcarbonhigh.vercel.app/',
+    `Unexpected canonical home URL: ${canonicalHomeUrl}`
+  );
+
+  // Saved Campaign mode must ignore ?mode=free and block locked fractions topic
+  const savedCampaign = setExplorerModePure(migrateSaveState(DEFAULT_SAVE), false).state;
+  const blockedShareRes = resolveInitialLoad(
+    JSON.stringify(savedCampaign),
+    '?topic=g35-fractions-decimals&step=lab2d&mode=free'
+  );
+  assert(
+    blockedShareRes.state.explorerMode === false,
+    'Campaign mode must remain selected even when share URL has mode=free'
+  );
+  assert(
+    blockedShareRes.state.session.activeArenaNodeId === null &&
+      blockedShareRes.state.session.selectedNodeId === 'g35-fractions-decimals',
+    'Locked fractions topic must remain closed when blocked by Campaign mode'
+  );
+  assert(
+    blockedShareRes.blockedGate?.targetNodeId === 'g35-fractions-decimals' &&
+      blockedShareRes.blockedGate?.nextPrereqId === 'k2-counting-place-value',
+    'Blocked share URL must point to next actionable prerequisite (k2-counting-place-value)'
+  );
+
+  // Reloading or returning to homepage preserves Campaign mode
+  const reloadAfterBlocked = resolveInitialLoad(JSON.stringify(blockedShareRes.state), '');
+  assert(
+    reloadAfterBlocked.state.explorerMode === false &&
+      reloadAfterBlocked.state.session.activeArenaNodeId === null,
+    'Reloading after blocked share link must preserve Campaign mode'
+  );
+  const homeReturnRes = resolveUrlNavigation('', blockedShareRes.state);
+  assert(
+    homeReturnRes.state.explorerMode === false && homeReturnRes.state.session.activeArenaNodeId === null,
+    'Returning to homepage must preserve Campaign mode'
+  );
+
+  // Campaign mode opens an eligible (unlocked) shared topic & step
+  const eligibleCampaignRoot = resolveInitialLoad(
+    JSON.stringify(savedCampaign),
+    '?topic=k2-counting-place-value&step=lab2d'
+  );
+  assert(
+    eligibleCampaignRoot.state.explorerMode === false &&
+      eligibleCampaignRoot.state.session.activeArenaNodeId === 'k2-counting-place-value' &&
+      eligibleCampaignRoot.state.session.activeDimension === 'lab2d' &&
+      eligibleCampaignRoot.blockedGate === null,
+    'Campaign mode must open eligible foundational topic at requested step'
+  );
+
+  const eligibleCampaignChild = resolveInitialLoad(
+    JSON.stringify(sim),
+    '?topic=k2-addition-subtraction&step=studio3d'
+  );
+  assert(
+    eligibleCampaignChild.state.explorerMode === false &&
+      eligibleCampaignChild.state.session.activeArenaNodeId === 'k2-addition-subtraction' &&
+      eligibleCampaignChild.state.session.activeDimension === 'studio3d' &&
+      eligibleCampaignChild.blockedGate === null,
+    'Campaign mode must open unlocked downstream topic at requested step'
+  );
+
+  // Saved Free Explore opens locked topic and ignores older mode=campaign param
+  const savedFree = migrateSaveState(DEFAULT_SAVE);
+  const freeShareRes = resolveInitialLoad(
+    JSON.stringify(savedFree),
+    '?topic=g35-fractions-decimals&step=lab2d'
+  );
+  assert(
+    freeShareRes.state.explorerMode === true &&
+      freeShareRes.state.session.activeArenaNodeId === 'g35-fractions-decimals' &&
+      freeShareRes.state.session.activeDimension === 'lab2d' &&
+      freeShareRes.blockedGate === null,
+    'Free Explore must open shared topic even when prerequisites are incomplete'
+  );
+
+  const legacyCampaignParamInFree = resolveInitialLoad(
+    JSON.stringify(savedFree),
+    '?topic=g35-fractions-decimals&step=lab2d&mode=campaign'
+  );
+  assert(
+    legacyCampaignParamInFree.state.explorerMode === true &&
+      legacyCampaignParamInFree.state.session.activeArenaNodeId === 'g35-fractions-decimals' &&
+      legacyCampaignParamInFree.state.session.activeDimension === 'lab2d' &&
+      legacyCampaignParamInFree.blockedGate === null,
+    'Older ?mode=campaign URL must leave saved Free Explore preference intact'
+  );
+
+  // Fresh profile defaults to Free Explore even with ?mode=campaign in URL
+  const freshWithCampaignParam = resolveInitialLoad(
+    null,
+    '?topic=g35-fractions-decimals&step=lab2d&mode=campaign'
+  );
+  assert(
+    freshWithCampaignParam.state.explorerMode === true &&
+      freshWithCampaignParam.state.session.activeArenaNodeId === 'g35-fractions-decimals',
+    'Fresh profile must preserve default Free Explore preference despite mode=campaign'
+  );
+
+  // Explicit mode switch persists across reload and gates active locked arena
+  const explicitLockToggle = setExplorerModePure(freeShareRes.state, false);
+  assert(
+    explicitLockToggle.state.explorerMode === false &&
+      explicitLockToggle.state.session.activeArenaNodeId === null &&
+      explicitLockToggle.blockedGate?.nextPrereqId === 'k2-counting-place-value',
+    'Explicit toggle to Campaign mode must exit locked topic and compute actionable prerequisite'
+  );
+  const reloadedExplicitCampaign = resolveInitialLoad(
+    JSON.stringify(explicitLockToggle.state),
+    ''
+  );
+  assert(
+    reloadedExplicitCampaign.state.explorerMode === false,
+    'Explicitly toggled Campaign mode must persist across reload'
+  );
+
+  // Back/Forward popstate resolution preserves saved authoritative mode
+  const pop1 = resolveUrlNavigation('?topic=k2-counting-place-value&step=learn', savedCampaign);
+  const pop2 = resolveUrlNavigation('?topic=k2-counting-place-value&step=lab2d', pop1.state);
+  const pop3 = resolveUrlNavigation('?view=2d-map', pop2.state);
+  const pop4 = resolveUrlNavigation('', pop3.state);
+  assert(
+    pop1.state.explorerMode === false &&
+      pop1.state.session.activeDimension === 'learn' &&
+      pop2.state.explorerMode === false &&
+      pop2.state.session.activeDimension === 'lab2d' &&
+      pop3.state.explorerMode === false &&
+      pop3.state.session.worldView === '2d-map' &&
+      pop3.state.session.activeArenaNodeId === null &&
+      pop4.state.explorerMode === false &&
+      pop4.state.session.activeArenaNodeId === null,
+    'Browser back/forward popstate transitions must resolve destinations under saved Campaign mode'
+  );
+
+  // Legacy v1 save without schemaVersion preserves stored explorerMode & unlocked active arena on reload
+  const legacyV1Load = resolveInitialLoad(
+    JSON.stringify({
+      xp: 220,
+      explorerMode: false,
+      nodeProgress: {
+        'k2-counting-place-value': {
+          stars: 2,
+          highScore: 540,
+          learnDone: true,
+          lab2dDone: true,
+          studio3dDone: true,
+          questDone: true,
+        },
+      },
+      session: {
+        activeArenaNodeId: 'k2-addition-subtraction',
+        activeDimension: 'lab2d',
+      },
+    }),
+    ''
+  );
+  assert(
+    legacyV1Load.state.explorerMode === false &&
+      legacyV1Load.state.session.activeArenaNodeId === 'k2-addition-subtraction' &&
+      legacyV1Load.state.session.activeDimension === 'lab2d',
+    'Legacy v1 save initial load must preserve explorerMode and unlocked activeArenaNodeId'
   );
 
   console.log(

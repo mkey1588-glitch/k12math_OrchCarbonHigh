@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Sparkles, Lock, ArrowRight, X } from 'lucide-react';
 import { ALL_NODES, NODE_BY_ID } from './data/curriculumIndex';
 import { REALMS } from './data/realmsAndStrands';
 import { getTopicAccess } from './data/dependencyEdges';
-import { useGameStore } from './state/useGameStore';
+import { buildCanonicalUrl, useGameStore } from './state/useGameStore';
 import { RealmId, WorldViewMode } from './types/curriculum';
 import { TopNavHud } from './components/hud/TopNavHud';
 import { WelcomeOverlay } from './components/hud/WelcomeOverlay';
@@ -15,6 +15,8 @@ import { ConceptArena } from './components/arena/ConceptArena';
 export function App() {
   const {
     state,
+    campaignGateAlert,
+    setCampaignGateAlert,
     totalStars,
     getNodeProgress,
     markParticipationDone,
@@ -22,6 +24,7 @@ export function App() {
     recordArcadeResult,
     updateSession,
     toggleExplorerMode,
+    applyUrlNavigation,
     setCognitiveDepth,
     toggleZenMode,
     toggleAudioMuted,
@@ -32,11 +35,7 @@ export function App() {
   const [lineageInitial, setLineageInitial] = useState(false);
   const [gridRealmInitial, setGridRealmInitial] = useState<RealmId | 'all'>('all');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [campaignGateAlert, setCampaignGateAlert] = useState<{
-    targetTitle: string;
-    nextPrereqId: string | null;
-    nextPrereqTitle: string | null;
-  } | null>(null);
+  const lastSyncedUrlRef = useRef<string | null>(null);
 
   const worldView = state.session.worldView;
   const selectedNodeId = state.session.selectedNodeId;
@@ -49,26 +48,52 @@ export function App() {
   const activeNode =
     rawArenaNodeId && activeAccess?.unlocked ? NODE_BY_ID[rawArenaNodeId] ?? null : null;
 
-  // Keep URL query synchronized with active topic & step or world view
+  // Keep URL query synchronized with active topic & step or world view (never emit mode param)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
-      const url = new URL(window.location.href);
-      if (activeNode) {
-        url.searchParams.set('topic', activeNode.id);
-        url.searchParams.set('step', state.session.activeDimension);
-        url.searchParams.delete('view');
-      } else {
-        url.searchParams.delete('topic');
-        url.searchParams.delete('step');
-        url.searchParams.set('view', worldView);
+      const canonical = buildCanonicalUrl(
+        window.location.href,
+        state.session,
+        activeNode?.id ?? null
+      );
+      if (lastSyncedUrlRef.current === null) {
+        lastSyncedUrlRef.current = canonical;
+        if (window.location.href !== canonical) {
+          window.history.replaceState(null, '', canonical);
+        }
+        return;
       }
-      url.searchParams.set('mode', state.explorerMode ? 'free' : 'campaign');
-      window.history.replaceState(null, '', url.toString());
+      if (canonical !== lastSyncedUrlRef.current) {
+        lastSyncedUrlRef.current = canonical;
+        if (window.location.href !== canonical) {
+          window.history.pushState(null, '', canonical);
+        }
+      }
     } catch {
       // ignore history errors
     }
-  }, [activeNode, state.session.activeDimension, worldView, state.explorerMode]);
+  }, [activeNode, state.session.activeDimension, worldView]);
+
+  // Resolve browser Back/Forward navigation using learner's saved authoritative mode
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const resolved = applyUrlNavigation(window.location.search);
+      const nextArenaId = resolved.state.session.activeArenaNodeId;
+      const nextAccess = nextArenaId
+        ? getTopicAccess(nextArenaId, resolved.state.nodeProgress, resolved.state.explorerMode, NODE_BY_ID)
+        : null;
+      const validActiveId = nextArenaId && nextAccess?.unlocked ? nextArenaId : null;
+      const canonical = buildCanonicalUrl(window.location.href, resolved.state.session, validActiveId);
+      lastSyncedUrlRef.current = canonical;
+      if (window.location.href !== canonical) {
+        window.history.replaceState(null, '', canonical);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [applyUrlNavigation]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -88,6 +113,7 @@ export function App() {
         : null;
       updateSession({ selectedNodeId: nodeId, activeArenaNodeId: null });
       setCampaignGateAlert({
+        targetNodeId: target.id,
         targetTitle: target.title,
         nextPrereqId: nextNode?.id ?? null,
         nextPrereqTitle: nextNode?.title ?? null,
@@ -124,6 +150,7 @@ export function App() {
 
   const handleTraceLineage = (nodeId: string) => {
     setLineageInitial(true);
+    setCampaignGateAlert(null);
     updateSession({
       selectedNodeId: nodeId,
       activeArenaNodeId: null,
@@ -134,26 +161,11 @@ export function App() {
   const handleQuickJumpRealm = (realmId: RealmId) => {
     dismissWelcome();
     setGridRealmInitial(realmId);
+    setCampaignGateAlert(null);
     updateSession({ activeArenaNodeId: null, worldView: 'curriculum-grid' });
   };
 
   const handleToggleExplorerMode = () => {
-    const nextExplorer = !state.explorerMode;
-    if (!nextExplorer && activeNode) {
-      const access = getTopicAccess(activeNode.id, state.nodeProgress, false, NODE_BY_ID);
-      if (!access.unlocked) {
-        const nextPrereq = access.nextActionablePrereqId
-          ? NODE_BY_ID[access.nextActionablePrereqId]
-          : null;
-        setCampaignGateAlert({
-          targetTitle: activeNode.title,
-          nextPrereqId: nextPrereq?.id ?? null,
-          nextPrereqTitle: nextPrereq?.title ?? null,
-        });
-      }
-    } else {
-      setCampaignGateAlert(null);
-    }
     toggleExplorerMode();
   };
 
@@ -165,9 +177,13 @@ export function App() {
         onChangeView={(view: WorldViewMode) => {
           setLineageInitial(false);
           setGridRealmInitial('all');
+          setCampaignGateAlert(null);
           updateSession({ activeArenaNodeId: null, worldView: view });
         }}
-        onReturnToWorld={() => updateSession({ activeArenaNodeId: null })}
+        onReturnToWorld={() => {
+          setCampaignGateAlert(null);
+          updateSession({ activeArenaNodeId: null, worldView: '3d-cosmos' });
+        }}
         xp={state.xp}
         totalStars={totalStars}
         maxStars={ALL_NODES.length * 3}
@@ -239,6 +255,11 @@ export function App() {
             onBackToMap={() => updateSession({ activeArenaNodeId: null })}
             onBackHistory={handleBackHistory}
             onTeleportNode={(targetId) => enterArena(targetId, true)}
+            onShareLink={() =>
+              showToast(
+                `Share link ready: ?topic=${activeNode.id}&step=${state.session.activeDimension}`
+              )
+            }
             onRecordParticipation={(dim) => {
               const gained = markParticipationDone(activeNode.id, dim);
               if (gained > 0) {

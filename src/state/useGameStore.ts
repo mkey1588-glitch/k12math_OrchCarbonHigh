@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   ArenaDimension,
   CognitiveDepth,
@@ -19,6 +19,13 @@ export const PARTICIPATION_XP = 15;
 export const QUEST_STAGE_XP = 15;
 export const QUEST_COMPLETE_XP = 20;
 export const STAR_TIER_XP = 30;
+
+export interface CampaignGateAlert {
+  targetNodeId: string;
+  targetTitle: string;
+  nextPrereqId: string | null;
+  nextPrereqTitle: string | null;
+}
 
 export interface GameSaveState {
   schemaVersion: number;
@@ -384,86 +391,238 @@ export function recordArcadePure(
   };
 }
 
-function loadInitialState(): GameSaveState {
-  if (typeof window === 'undefined') {
-    return { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
-  }
+function buildBlockedGate(
+  targetNodeId: string,
+  nextActionablePrereqId: string | null
+): CampaignGateAlert {
+  const nextNode = nextActionablePrereqId ? NODE_BY_ID[nextActionablePrereqId] : null;
+  return {
+    targetNodeId,
+    targetTitle: NODE_BY_ID[targetNodeId]?.title ?? targetNodeId,
+    nextPrereqId: nextNode?.id ?? null,
+    nextPrereqTitle: nextNode?.title ?? null,
+  };
+}
 
-  let base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
-  try {
-    const raw =
-      window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
-    if (raw) {
-      base = migrateSaveState(JSON.parse(raw));
+export function buildTopicShareUrl(
+  baseHref: string,
+  topicId: string,
+  step: ArenaDimension
+): string {
+  const url = new URL(baseHref);
+  url.search = '';
+  url.searchParams.set('topic', topicId);
+  url.searchParams.set('step', step);
+  return url.toString();
+}
+
+export function buildCanonicalUrl(
+  currentHref: string,
+  session: SessionState,
+  activeNodeId: string | null
+): string {
+  if (activeNodeId) {
+    return buildTopicShareUrl(currentHref, activeNodeId, session.activeDimension);
+  }
+  const url = new URL(currentHref);
+  url.search = '';
+  if (session.worldView !== DEFAULT_SESSION.worldView) {
+    url.searchParams.set('view', session.worldView);
+  }
+  return url.toString();
+}
+
+export function setExplorerModePure(
+  prev: GameSaveState,
+  nextExplorer: boolean
+): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  const activeId = prev.session.activeArenaNodeId;
+  if (!nextExplorer && activeId) {
+    const access = getTopicAccess(activeId, prev.nodeProgress, false, NODE_BY_ID);
+    if (!access.unlocked) {
+      return {
+        state: {
+          ...prev,
+          explorerMode: false,
+          session: {
+            ...prev.session,
+            selectedNodeId: activeId,
+            activeArenaNodeId: null,
+          },
+        },
+        blockedGate: buildBlockedGate(activeId, access.nextActionablePrereqId),
+      };
     }
-  } catch {
-    base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
   }
+  return {
+    state: {
+      ...prev,
+      explorerMode: nextExplorer,
+    },
+    blockedGate: null,
+  };
+}
 
-  // Apply URL query overrides (?topic=...&step=...&view=...&mode=free|campaign)
+export function resolveUrlNavigation(
+  search: string,
+  base: GameSaveState,
+  options?: { preserveSavedArenaWhenNoUrlParams?: boolean }
+): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  // Never read or apply URL `mode` params; saved/default explorerMode is authoritative.
   try {
-    const params = new URLSearchParams(window.location.search);
-    const modeParam = params.get('mode');
-    if (modeParam === 'free') base = { ...base, explorerMode: true };
-    else if (modeParam === 'campaign') base = { ...base, explorerMode: false };
-
+    const params = new URLSearchParams(search);
     const viewParam = params.get('view') as WorldViewMode | null;
-    if (viewParam && VALID_WORLD_VIEWS.has(viewParam)) {
-      base = { ...base, session: { ...base.session, worldView: viewParam } };
-    }
-
     const topicParam = params.get('topic');
     const stepParam = params.get('step') as ArenaDimension | null;
     const stageParam = params.get('stage');
 
     if (topicParam && NODE_BY_ID[topicParam]) {
       const access = getTopicAccess(topicParam, base.nodeProgress, base.explorerMode, NODE_BY_ID);
-      const validStep =
-        stepParam && VALID_DIMENSIONS.has(stepParam) ? stepParam : base.session.activeDimension;
+      const validStep: ArenaDimension =
+        stepParam && VALID_DIMENSIONS.has(stepParam)
+          ? stepParam
+          : topicParam === base.session.activeArenaNodeId
+            ? base.session.activeDimension
+            : 'learn';
       const validStage =
-        stageParam !== null && !Number.isNaN(Number(stageParam))
-          ? Math.max(0, Math.min(2, Number(stageParam)))
+        stageParam !== null && stageParam !== '' && !Number.isNaN(Number(stageParam))
+          ? Math.max(0, Math.min(2, Math.round(Number(stageParam))))
           : base.session.questStageIdx;
+      const nextWorldView =
+        viewParam && VALID_WORLD_VIEWS.has(viewParam) ? viewParam : base.session.worldView;
 
-      base = {
-        ...base,
-        hasSeenWelcome: true,
-        session: {
-          ...base.session,
-          selectedNodeId: topicParam,
-          activeArenaNodeId: access.unlocked ? topicParam : null,
-          activeDimension: validStep,
-          questStageIdx: validStage,
+      if (access.unlocked) {
+        return {
+          state: {
+            ...base,
+            hasSeenWelcome: true,
+            session: {
+              ...base.session,
+              worldView: nextWorldView,
+              selectedNodeId: topicParam,
+              activeArenaNodeId: topicParam,
+              activeDimension: validStep,
+              questStageIdx: validStage,
+            },
+          },
+          blockedGate: null,
+        };
+      }
+
+      return {
+        state: {
+          ...base,
+          hasSeenWelcome: true,
+          session: {
+            ...base.session,
+            worldView: nextWorldView,
+            selectedNodeId: topicParam,
+            activeArenaNodeId: null,
+          },
         },
+        blockedGate: buildBlockedGate(topicParam, access.nextActionablePrereqId),
       };
-    } else if (base.session.activeArenaNodeId) {
-      // Re-verify saved session arena topic against unified access check
-      const access = getTopicAccess(
-        base.session.activeArenaNodeId,
-        base.nodeProgress,
-        base.explorerMode,
-        NODE_BY_ID
-      );
-      if (!access.unlocked) {
-        base = {
+    }
+
+    if (viewParam && VALID_WORLD_VIEWS.has(viewParam)) {
+      return {
+        state: {
           ...base,
           session: {
             ...base.session,
-            selectedNodeId: base.session.activeArenaNodeId,
+            worldView: viewParam,
             activeArenaNodeId: null,
           },
-        };
-      }
+        },
+        blockedGate: null,
+      };
     }
+
+    if (options?.preserveSavedArenaWhenNoUrlParams && !topicParam && base.session.activeArenaNodeId) {
+      const savedArenaId = base.session.activeArenaNodeId;
+      const access = getTopicAccess(savedArenaId, base.nodeProgress, base.explorerMode, NODE_BY_ID);
+      if (access.unlocked) {
+        return { state: base, blockedGate: null };
+      }
+      return {
+        state: {
+          ...base,
+          session: {
+            ...base.session,
+            selectedNodeId: savedArenaId,
+            activeArenaNodeId: null,
+          },
+        },
+        blockedGate: buildBlockedGate(savedArenaId, access.nextActionablePrereqId),
+      };
+    }
+
+    return {
+      state: {
+        ...base,
+        session: {
+          ...base.session,
+          worldView: DEFAULT_SESSION.worldView,
+          activeArenaNodeId: null,
+        },
+      },
+      blockedGate: null,
+    };
   } catch {
-    // ignore malformed URL params
+    return { state: base, blockedGate: null };
+  }
+}
+
+export function resolveInitialLoad(
+  rawStorage: string | null,
+  search: string
+): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  let base: GameSaveState = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
+  let isLegacyV1Save = false;
+
+  if (rawStorage) {
+    try {
+      const parsed: unknown = JSON.parse(rawStorage);
+      isLegacyV1Save = Boolean(
+        parsed &&
+          typeof parsed === 'object' &&
+          (parsed as Partial<GameSaveState>).schemaVersion !== CURRENT_SCHEMA_VERSION
+      );
+      base = migrateSaveState(parsed);
+    } catch {
+      base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
+      isLegacyV1Save = false;
+    }
   }
 
-  return base;
+  return resolveUrlNavigation(search, base, {
+    preserveSavedArenaWhenNoUrlParams: isLegacyV1Save,
+  });
+}
+
+function loadInitialStateWithGate(): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  if (typeof window === 'undefined') {
+    return { state: { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } }, blockedGate: null };
+  }
+
+  let raw: string | null = null;
+  try {
+    raw = window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
+  } catch {
+    raw = null;
+  }
+
+  return resolveInitialLoad(raw, window.location.search);
 }
 
 export function useGameStore() {
-  const [state, setState] = useState<GameSaveState>(() => loadInitialState());
+  const [initial] = useState(() => loadInitialStateWithGate());
+  const [state, setState] = useState<GameSaveState>(initial.state);
+  const [campaignGateAlert, setCampaignGateAlert] = useState<CampaignGateAlert | null>(
+    initial.blockedGate
+  );
+  const stateRef = useRef(state);
+  stateRef.current = state;
 
   useEffect(() => {
     soundEngine.setMuted(state.audioMuted);
@@ -531,24 +690,18 @@ export function useGameStore() {
   }, []);
 
   const toggleExplorerMode = useCallback(() => {
-    setState((prev) => {
-      const nextExplorer = !prev.explorerMode;
-      let nextArena = prev.session.activeArenaNodeId;
-      if (!nextExplorer && nextArena) {
-        const access = getTopicAccess(nextArena, prev.nodeProgress, false, NODE_BY_ID);
-        if (!access.unlocked) {
-          nextArena = null;
-        }
-      }
-      return {
-        ...prev,
-        explorerMode: nextExplorer,
-        session: {
-          ...prev.session,
-          activeArenaNodeId: nextArena,
-        },
-      };
-    });
+    const res = setExplorerModePure(stateRef.current, !stateRef.current.explorerMode);
+    stateRef.current = res.state;
+    setState(res.state);
+    setCampaignGateAlert(res.blockedGate);
+  }, []);
+
+  const applyUrlNavigation = useCallback((search: string) => {
+    const res = resolveUrlNavigation(search, stateRef.current);
+    stateRef.current = res.state;
+    setState(res.state);
+    setCampaignGateAlert(res.blockedGate);
+    return res;
   }, []);
 
   const setCognitiveDepth = useCallback((depth: CognitiveDepth) => {
@@ -568,11 +721,14 @@ export function useGameStore() {
   }, []);
 
   const resetProgress = useCallback(() => {
-    setState({
+    const resetState: GameSaveState = {
       ...DEFAULT_SAVE,
       hasSeenWelcome: true,
       session: { ...DEFAULT_SESSION },
-    });
+    };
+    stateRef.current = resetState;
+    setState(resetState);
+    setCampaignGateAlert(null);
   }, []);
 
   const totalStars = Object.values(state.nodeProgress).reduce((acc, p) => acc + p.stars, 0);
@@ -580,6 +736,8 @@ export function useGameStore() {
 
   return {
     state,
+    campaignGateAlert,
+    setCampaignGateAlert,
     totalStars,
     completedNodesCount,
     getNodeProgress,
@@ -588,6 +746,7 @@ export function useGameStore() {
     recordArcadeResult,
     updateSession,
     toggleExplorerMode,
+    applyUrlNavigation,
     setCognitiveDepth,
     toggleZenMode,
     toggleAudioMuted,
