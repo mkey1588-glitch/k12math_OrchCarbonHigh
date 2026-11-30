@@ -21,7 +21,11 @@ npm run dev
 ```bash
 npm test
 npm run build
+npm run test:browser
 ```
+
+- `npm test`: Validates the 24-node/52-edge DAG, shared math models, calibration error calculations, URL/mode persistence, and cross-tab durable progress reconciliation.
+- `npm run test:browser`: Runs headless Chromium Playwright tests covering two-tab XP/progress reconciliation, intentional reset protection, cross-tab Campaign locking, clean share URLs, WAI-ARIA dimension-tab keyboard navigation (`ArrowRight`, `ArrowLeft`, `Home`, `End`), and interactive math checks.
 
 ## Reproducible Entry Points
 - K–1 Place Value: `/?topic=k2-counting-place-value&step=lab2d`

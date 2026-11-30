@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -74,6 +74,7 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
 }) => {
   const [dimension, setDimension] = useState<ArenaDimension>(session.activeDimension);
   const [showDepDrawer, setShowDepDrawer] = useState(true);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     setDimension(session.activeDimension);
@@ -83,6 +84,28 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
     soundEngine.playClick();
     setDimension(dim);
     onUpdateSession({ activeDimension: dim });
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      nextIdx = (idx + 1) % tabs.length;
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      nextIdx = tabs.length - 1;
+    }
+
+    if (nextIdx !== null) {
+      selectDimension(tabs[nextIdx].id);
+      tabRefs.current[nextIdx]?.focus();
+    }
   };
 
   const realm = REALMS[node.realmId];
@@ -235,15 +258,22 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
 
         {/* 4 Dimension Navigation Tabs */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5" role="tablist" aria-label="Concept dimensions">
-          {tabs.map((tab) => {
+          {tabs.map((tab, idx) => {
             const Icon = tab.icon;
             const active = dimension === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`arena-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={`arena-panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
                 onClick={() => selectDimension(tab.id)}
                 className={`p-3 rounded-2xl border text-left flex items-center justify-between gap-2 transition cursor-pointer ${
                   active
@@ -264,51 +294,65 @@ export const ConceptArena: React.FC<ConceptArenaProps> = ({
         {/* Main Workspace + Optional Dependency Sidebar */}
         <div className={`grid grid-cols-1 ${showDepDrawer ? 'xl:grid-cols-[1fr_330px]' : ''} gap-5 items-start`}>
           <div className="glass-panel rounded-3xl p-4 sm:p-6">
-            {dimension === 'learn' && (
-              <LearnLensesPanel
-                node={node}
-                cognitiveDepth={cognitiveDepth}
-                isDone={progress.learnDone}
-                initialApproachKey={session.activeApproachKey}
-                onChangeApproachKey={(key: ExplanatoryApproach['key']) =>
-                  onUpdateSession({ activeApproachKey: key })
-                }
-                onMarkDone={() => onRecordParticipation('learnDone')}
-              />
-            )}
-            {dimension === 'lab2d' && (
-              <Lab2DPanel
-                key={node.id}
-                node={node}
-                isDone={progress.lab2dDone}
-                onMarkDone={() => onRecordParticipation('lab2dDone')}
-              />
-            )}
-            {dimension === 'studio3d' && (
-              <Math3DStudio
-                node={node}
-                isDone={progress.studio3dDone}
-                onMarkDone={() => onRecordParticipation('studio3dDone')}
-              />
-            )}
-            {dimension === 'challenge' && (
-              <GameChallengePanel
-                node={node}
-                cognitiveDepth={cognitiveDepth}
-                zenMode={zenMode}
-                onToggleZenMode={onToggleZenMode}
-                progress={progress}
-                progressMap={progressMap}
-                explorerMode={explorerMode}
-                initialSubMode={session.challengeSubMode}
-                initialStageIdx={session.questStageIdx}
-                onSubModeChange={(mode) => onUpdateSession({ challengeSubMode: mode })}
-                onStageIdxChange={(idx) => onUpdateSession({ questStageIdx: idx })}
-                onQuestStageSolved={onQuestStageSolved}
-                onArcadeComplete={onArcadeComplete}
-                onTeleportNode={onTeleportNode}
-              />
-            )}
+            {tabs.map((tab) => {
+              const isPanelActive = dimension === tab.id;
+              return (
+                <div
+                  key={tab.id}
+                  id={`arena-panel-${tab.id}`}
+                  role="tabpanel"
+                  aria-labelledby={`arena-tab-${tab.id}`}
+                  hidden={!isPanelActive}
+                  tabIndex={isPanelActive ? 0 : -1}
+                >
+                  {isPanelActive && tab.id === 'learn' && (
+                    <LearnLensesPanel
+                      node={node}
+                      cognitiveDepth={cognitiveDepth}
+                      isDone={progress.learnDone}
+                      initialApproachKey={session.activeApproachKey}
+                      onChangeApproachKey={(key: ExplanatoryApproach['key']) =>
+                        onUpdateSession({ activeApproachKey: key })
+                      }
+                      onMarkDone={() => onRecordParticipation('learnDone')}
+                    />
+                  )}
+                  {isPanelActive && tab.id === 'lab2d' && (
+                    <Lab2DPanel
+                      key={node.id}
+                      node={node}
+                      isDone={progress.lab2dDone}
+                      onMarkDone={() => onRecordParticipation('lab2dDone')}
+                    />
+                  )}
+                  {isPanelActive && tab.id === 'studio3d' && (
+                    <Math3DStudio
+                      node={node}
+                      isDone={progress.studio3dDone}
+                      onMarkDone={() => onRecordParticipation('studio3dDone')}
+                    />
+                  )}
+                  {isPanelActive && tab.id === 'challenge' && (
+                    <GameChallengePanel
+                      node={node}
+                      cognitiveDepth={cognitiveDepth}
+                      zenMode={zenMode}
+                      onToggleZenMode={onToggleZenMode}
+                      progress={progress}
+                      progressMap={progressMap}
+                      explorerMode={explorerMode}
+                      initialSubMode={session.challengeSubMode}
+                      initialStageIdx={session.questStageIdx}
+                      onSubModeChange={(mode) => onUpdateSession({ challengeSubMode: mode })}
+                      onStageIdxChange={(idx) => onUpdateSession({ questStageIdx: idx })}
+                      onQuestStageSolved={onQuestStageSolved}
+                      onArcadeComplete={onArcadeComplete}
+                      onTeleportNode={onTeleportNode}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           {showDepDrawer && (

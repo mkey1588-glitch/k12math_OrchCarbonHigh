@@ -12,10 +12,12 @@ import { getTopicAccess } from '../data/dependencyEdges';
 import { soundEngine } from '../audio/soundEngine';
 
 export const STORAGE_KEY = 'numina_k12_save_v1';
+export const PROGRESS_STORAGE_KEY = 'numina_k12_progress_v1';
 export const MODE_STORAGE_KEY = 'numina_k12_mode_v1';
 export const MODE_SYNC_CHANNEL = 'numina_k12_mode_sync';
 const LEGACY_FALLBACK_KEY = 'numina_k12_save';
 export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_PROGRESS_SCHEMA_VERSION = 1;
 
 export const PARTICIPATION_XP = 15;
 export const QUEST_STAGE_XP = 15;
@@ -27,6 +29,15 @@ export interface CampaignGateAlert {
   targetTitle: string;
   nextPrereqId: string | null;
   nextPrereqTitle: string | null;
+}
+
+export interface DurableProgressRecord {
+  schemaVersion: number;
+  resetEpoch: number;
+  baseLegacyXpBonus: number;
+  xp: number;
+  nodeProgress: Record<string, NodeProgress>;
+  claimedRewards: Record<string, boolean>;
 }
 
 export interface GameSaveState {
@@ -600,25 +611,321 @@ export function serializeExplicitModeStorage(
   return JSON.stringify({ explorerMode, updatedAt });
 }
 
+export function computeXpFromClaimedRewards(claimedRewards: Record<string, boolean>): number {
+  let xp = 0;
+  for (const [key, claimed] of Object.entries(claimedRewards)) {
+    if (!claimed) continue;
+    const parts = key.split(':');
+    const nodeId = parts[0];
+    const node = NODE_BY_ID[nodeId];
+    if (!node) continue;
+
+    if (parts.length === 2) {
+      if (parts[1] === 'learnDone' || parts[1] === 'lab2dDone' || parts[1] === 'studio3dDone') {
+        xp += PARTICIPATION_XP;
+      }
+    } else if (parts.length === 3) {
+      if (parts[1] === 'quest') {
+        if (parts[2] === 'complete') {
+          xp += QUEST_COMPLETE_XP;
+        } else if (node.tactileQuests.some((q) => q.id === parts[2])) {
+          xp += QUEST_STAGE_XP;
+        }
+      } else if (parts[1] === 'star') {
+        if (parts[2] === '1' || parts[2] === '2' || parts[2] === '3') {
+          xp += STAR_TIER_XP;
+        }
+      }
+    }
+  }
+  return xp;
+}
+
+export function canonicalizeDurableProgress(
+  input?: Partial<DurableProgressRecord> | null
+): DurableProgressRecord {
+  const resetEpoch =
+    typeof input?.resetEpoch === 'number' && Number.isFinite(input.resetEpoch) && input.resetEpoch >= 0
+      ? Math.floor(input.resetEpoch)
+      : 0;
+  const baseLegacyXpBonus =
+    typeof input?.baseLegacyXpBonus === 'number' &&
+    Number.isFinite(input.baseLegacyXpBonus) &&
+    input.baseLegacyXpBonus >= 0
+      ? Math.round(input.baseLegacyXpBonus)
+      : 0;
+
+  const rawProgressMap =
+    input?.nodeProgress && typeof input.nodeProgress === 'object' ? input.nodeProgress : {};
+  const rawClaimsMap =
+    input?.claimedRewards && typeof input.claimedRewards === 'object' ? input.claimedRewards : {};
+
+  const candidateNodeIds = new Set<string>(Object.keys(rawProgressMap));
+  for (const [key, claimed] of Object.entries(rawClaimsMap)) {
+    if (!claimed) continue;
+    const nodeId = key.split(':')[0];
+    if (NODE_BY_ID[nodeId]) {
+      candidateNodeIds.add(nodeId);
+    }
+  }
+
+  const nodeProgress: Record<string, NodeProgress> = {};
+  const claimedRewards: Record<string, boolean> = {};
+
+  for (const nodeId of candidateNodeIds) {
+    const node = NODE_BY_ID[nodeId];
+    if (!node) continue;
+    const rawProg =
+      rawProgressMap[nodeId] && typeof rawProgressMap[nodeId] === 'object'
+        ? rawProgressMap[nodeId]
+        : undefined;
+
+    const learnDone = Boolean(rawProg?.learnDone) || Boolean(rawClaimsMap[`${nodeId}:learnDone`]);
+    const lab2dDone = Boolean(rawProg?.lab2dDone) || Boolean(rawClaimsMap[`${nodeId}:lab2dDone`]);
+    const studio3dDone =
+      Boolean(rawProg?.studio3dDone) || Boolean(rawClaimsMap[`${nodeId}:studio3dDone`]);
+
+    const solvedSet = new Set<string>();
+    if (Array.isArray(rawProg?.solvedQuestIds)) {
+      for (const qId of rawProg.solvedQuestIds) {
+        if (typeof qId === 'string' && node.tactileQuests.some((q) => q.id === qId)) {
+          solvedSet.add(qId);
+        }
+      }
+    }
+    for (const q of node.tactileQuests) {
+      if (rawClaimsMap[`${nodeId}:quest:${q.id}`]) {
+        solvedSet.add(q.id);
+      }
+    }
+
+    const allStagesSolved =
+      node.tactileQuests.length > 0 && solvedSet.size >= node.tactileQuests.length;
+    const questDone =
+      Boolean(rawProg?.questDone) ||
+      Boolean(rawClaimsMap[`${nodeId}:quest:complete`]) ||
+      allStagesSolved;
+    if (questDone) {
+      for (const q of node.tactileQuests) {
+        solvedSet.add(q.id);
+      }
+    }
+
+    const solvedQuestIds = node.tactileQuests
+      .map((q) => q.id)
+      .filter((id) => solvedSet.has(id));
+
+    const claimedStarMax =
+      rawClaimsMap[`${nodeId}:star:3`]
+        ? 3
+        : rawClaimsMap[`${nodeId}:star:2`]
+          ? 2
+          : rawClaimsMap[`${nodeId}:star:1`]
+            ? 1
+            : 0;
+    const progArcadeStars = clampStars(rawProg?.arcadeStars);
+    const arcadeStars = Math.max(
+      progArcadeStars,
+      questDone && claimedStarMax === 1 ? progArcadeStars : claimedStarMax
+    ) as 0 | 1 | 2 | 3;
+    const stars = Math.max(questDone ? 1 : 0, arcadeStars, claimedStarMax) as 0 | 1 | 2 | 3;
+    const highScore =
+      typeof rawProg?.highScore === 'number' && Number.isFinite(rawProg.highScore) && rawProg.highScore > 0
+        ? Math.round(rawProg.highScore)
+        : 0;
+
+    if (
+      !learnDone &&
+      !lab2dDone &&
+      !studio3dDone &&
+      !questDone &&
+      solvedQuestIds.length === 0 &&
+      stars === 0 &&
+      highScore === 0
+    ) {
+      continue;
+    }
+
+    nodeProgress[nodeId] = {
+      stars,
+      arcadeStars,
+      highScore,
+      learnDone,
+      lab2dDone,
+      studio3dDone,
+      questDone,
+      solvedQuestIds,
+    };
+
+    if (learnDone) claimedRewards[`${nodeId}:learnDone`] = true;
+    if (lab2dDone) claimedRewards[`${nodeId}:lab2dDone`] = true;
+    if (studio3dDone) claimedRewards[`${nodeId}:studio3dDone`] = true;
+    for (const qId of solvedQuestIds) {
+      claimedRewards[`${nodeId}:quest:${qId}`] = true;
+    }
+    if (questDone) claimedRewards[`${nodeId}:quest:complete`] = true;
+    for (let s = 1; s <= stars; s++) {
+      claimedRewards[`${nodeId}:star:${s}`] = true;
+    }
+  }
+
+  const xp = computeXpFromClaimedRewards(claimedRewards) + baseLegacyXpBonus;
+  return {
+    schemaVersion: CURRENT_PROGRESS_SCHEMA_VERSION,
+    resetEpoch,
+    baseLegacyXpBonus,
+    xp,
+    nodeProgress,
+    claimedRewards,
+  };
+}
+
+export function extractDurableProgressFromSave(
+  save: GameSaveState,
+  resetEpoch = 0
+): DurableProgressRecord {
+  const canonical = canonicalizeDurableProgress({
+    schemaVersion: CURRENT_PROGRESS_SCHEMA_VERSION,
+    resetEpoch,
+    baseLegacyXpBonus: 0,
+    nodeProgress: save.nodeProgress,
+    claimedRewards: save.claimedRewards,
+  });
+  const baseLegacyXpBonus = Math.max(0, Math.round(save.xp) - canonical.xp);
+  return {
+    ...canonical,
+    baseLegacyXpBonus,
+    xp: canonical.xp + baseLegacyXpBonus,
+  };
+}
+
+export function parseDurableProgressStorage(
+  raw: string | null | undefined
+): DurableProgressRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return canonicalizeDurableProgress(parsed as Partial<DurableProgressRecord>);
+  } catch {
+    return null;
+  }
+}
+
+export function serializeDurableProgressStorage(record: DurableProgressRecord): string {
+  return JSON.stringify(canonicalizeDurableProgress(record));
+}
+
+export function reconcileDurableProgress(
+  a: DurableProgressRecord,
+  b: DurableProgressRecord
+): DurableProgressRecord {
+  const ca = canonicalizeDurableProgress(a);
+  const cb = canonicalizeDurableProgress(b);
+
+  if (ca.resetEpoch > cb.resetEpoch) return ca;
+  if (cb.resetEpoch > ca.resetEpoch) return cb;
+
+  const mergedProgress: Record<string, Partial<NodeProgress>> = {};
+  const allIds = new Set<string>([...Object.keys(ca.nodeProgress), ...Object.keys(cb.nodeProgress)]);
+  for (const id of allIds) {
+    const pa = ca.nodeProgress[id];
+    const pb = cb.nodeProgress[id];
+    mergedProgress[id] = {
+      learnDone: Boolean(pa?.learnDone || pb?.learnDone),
+      lab2dDone: Boolean(pa?.lab2dDone || pb?.lab2dDone),
+      studio3dDone: Boolean(pa?.studio3dDone || pb?.studio3dDone),
+      questDone: Boolean(pa?.questDone || pb?.questDone),
+      solvedQuestIds: Array.from(
+        new Set([...(pa?.solvedQuestIds ?? []), ...(pb?.solvedQuestIds ?? [])])
+      ),
+      arcadeStars: Math.max(pa?.arcadeStars ?? 0, pb?.arcadeStars ?? 0) as 0 | 1 | 2 | 3,
+      stars: Math.max(pa?.stars ?? 0, pb?.stars ?? 0) as 0 | 1 | 2 | 3,
+      highScore: Math.max(pa?.highScore ?? 0, pb?.highScore ?? 0),
+    };
+  }
+
+  return canonicalizeDurableProgress({
+    schemaVersion: CURRENT_PROGRESS_SCHEMA_VERSION,
+    resetEpoch: ca.resetEpoch,
+    baseLegacyXpBonus: Math.max(ca.baseLegacyXpBonus, cb.baseLegacyXpBonus),
+    nodeProgress: mergedProgress as Record<string, NodeProgress>,
+    claimedRewards: { ...ca.claimedRewards, ...cb.claimedRewards },
+  });
+}
+
+export function createResetDurableProgress(previousEpoch: number): DurableProgressRecord {
+  return canonicalizeDurableProgress({
+    schemaVersion: CURRENT_PROGRESS_SCHEMA_VERSION,
+    resetEpoch: Math.max(0, Math.floor(previousEpoch)) + 1,
+    baseLegacyXpBonus: 0,
+    xp: 0,
+    nodeProgress: {},
+    claimedRewards: {},
+  });
+}
+
+export function applyDurableProgressToState(
+  state: GameSaveState,
+  progress: DurableProgressRecord
+): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  const canonical = canonicalizeDurableProgress(progress);
+  let nextState: GameSaveState = {
+    ...state,
+    xp: canonical.xp,
+    nodeProgress: canonical.nodeProgress,
+    claimedRewards: canonical.claimedRewards,
+  };
+  let blockedGate: CampaignGateAlert | null = null;
+  const arenaId = nextState.session.activeArenaNodeId;
+  if (arenaId && !nextState.explorerMode) {
+    const access = getTopicAccess(arenaId, nextState.nodeProgress, false, NODE_BY_ID);
+    if (!access.unlocked) {
+      blockedGate = buildBlockedGate(arenaId, access.nextActionablePrereqId);
+      nextState = {
+        ...nextState,
+        session: {
+          ...nextState.session,
+          selectedNodeId: arenaId,
+          activeArenaNodeId: null,
+        },
+      };
+    }
+  }
+  return { state: nextState, blockedGate };
+}
+
 export function serializeOrdinarySaveState(
   state: GameSaveState,
-  rawExplicitMode?: string | null
+  rawExplicitMode?: string | null,
+  rawDurableProgress?: string | null
 ): string {
   const explicitMode = parseExplicitModeStorage(rawExplicitMode);
-  const effectiveState =
+  const durable = parseDurableProgressStorage(rawDurableProgress);
+  let effectiveState =
     explicitMode !== null && explicitMode !== state.explorerMode
       ? { ...state, explorerMode: explicitMode }
       : state;
+  if (durable !== null) {
+    effectiveState = {
+      ...effectiveState,
+      xp: durable.xp,
+      nodeProgress: durable.nodeProgress,
+      claimedRewards: durable.claimedRewards,
+    };
+  }
   return JSON.stringify(effectiveState);
 }
 
 export function resolveInitialLoad(
   rawStorage: string | null,
   search: string,
-  rawExplicitMode?: string | null
-): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+  rawExplicitMode?: string | null,
+  rawDurableProgress?: string | null
+): { state: GameSaveState; blockedGate: CampaignGateAlert | null; resetEpoch: number } {
   let base: GameSaveState = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
   let isLegacyV1Save = false;
+  let legacyProgress: DurableProgressRecord | null = null;
 
   if (rawStorage) {
     try {
@@ -629,20 +936,34 @@ export function resolveInitialLoad(
           (parsed as Partial<GameSaveState>).schemaVersion !== CURRENT_SCHEMA_VERSION
       );
       base = migrateSaveState(parsed);
+      legacyProgress = extractDurableProgressFromSave(base, 0);
     } catch {
       base = { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } };
       isLegacyV1Save = false;
+      legacyProgress = null;
     }
   }
+
+  const storedDurable = parseDurableProgressStorage(rawDurableProgress);
+  const effectiveProgress =
+    storedDurable && legacyProgress
+      ? reconcileDurableProgress(storedDurable, legacyProgress)
+      : (storedDurable ?? legacyProgress ?? canonicalizeDurableProgress(null));
+
+  base = applyDurableProgressToState(base, effectiveProgress).state;
 
   const explicitMode = parseExplicitModeStorage(rawExplicitMode);
   if (explicitMode !== null) {
     base = setExplorerModePure(base, explicitMode).state;
   }
 
-  return resolveUrlNavigation(search, base, {
+  const navRes = resolveUrlNavigation(search, base, {
     preserveSavedArenaWhenNoUrlParams: isLegacyV1Save,
   });
+  return {
+    ...navRes,
+    resetEpoch: effectiveProgress.resetEpoch,
+  };
 }
 
 function readStoredExplicitMode(): boolean | null {
@@ -654,33 +975,57 @@ function readStoredExplicitMode(): boolean | null {
   }
 }
 
-function broadcastExplicitMode(explorerMode: boolean): void {
+function readStoredDurableProgress(): DurableProgressRecord | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return parseDurableProgressStorage(window.localStorage.getItem(PROGRESS_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function broadcastCrossTabSync(
+  payload:
+    | { type: 'EXPLORER_MODE_CHANGED'; explorerMode: boolean }
+    | { type: 'DURABLE_PROGRESS_UPDATED'; progress: DurableProgressRecord }
+): void {
   if (typeof BroadcastChannel === 'undefined') return;
   try {
     const channel = new BroadcastChannel(MODE_SYNC_CHANNEL);
-    channel.postMessage({ type: 'EXPLORER_MODE_CHANGED', explorerMode });
+    channel.postMessage(payload);
     channel.close();
   } catch {
     // ignore broadcast channel errors
   }
 }
 
-function loadInitialStateWithGate(): { state: GameSaveState; blockedGate: CampaignGateAlert | null } {
+function loadInitialStateWithGate(): {
+  state: GameSaveState;
+  blockedGate: CampaignGateAlert | null;
+  resetEpoch: number;
+} {
   if (typeof window === 'undefined') {
-    return { state: { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } }, blockedGate: null };
+    return {
+      state: { ...DEFAULT_SAVE, session: { ...DEFAULT_SESSION } },
+      blockedGate: null,
+      resetEpoch: 0,
+    };
   }
 
   let raw: string | null = null;
   let rawMode: string | null = null;
+  let rawProgress: string | null = null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY) ?? window.localStorage.getItem(LEGACY_FALLBACK_KEY);
     rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
+    rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
   } catch {
     raw = null;
     rawMode = null;
+    rawProgress = null;
   }
 
-  return resolveInitialLoad(raw, window.location.search, rawMode);
+  return resolveInitialLoad(raw, window.location.search, rawMode, rawProgress);
 }
 
 export function useGameStore() {
@@ -691,13 +1036,33 @@ export function useGameStore() {
   );
   const stateRef = useRef(state);
   stateRef.current = state;
+  const resetEpochRef = useRef<number>(initial.resetEpoch);
 
-  // Ordinary session/progress writes never overwrite explicit cross-tab mode authority
+  // Backfill PROGRESS_STORAGE_KEY when migrating an existing save with no progress ledger yet
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem(PROGRESS_STORAGE_KEY) === null) {
+        const extracted = extractDurableProgressFromSave(initial.state, initial.resetEpoch);
+        window.localStorage.setItem(
+          PROGRESS_STORAGE_KEY,
+          serializeDurableProgressStorage(extracted)
+        );
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [initial]);
+
+  // Ordinary session/UI writes never overwrite explicit cross-tab mode or durable progress
   useEffect(() => {
     soundEngine.setMuted(state.audioMuted);
     try {
       const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
-      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(state, rawMode));
+      const rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        serializeOrdinarySaveState(state, rawMode, rawProgress)
+      );
     } catch {
       // ignore storage quota errors
     }
@@ -722,9 +1087,55 @@ export function useGameStore() {
     setCampaignGateAlert(res.blockedGate);
   }, []);
 
-  // Synchronize explicit mode changes across browser tabs (storage event, BroadcastChannel, focus)
+  const applyIncomingDurableProgress = useCallback((incoming: DurableProgressRecord) => {
+    const cleanIncoming = canonicalizeDurableProgress(incoming);
+    const curr = stateRef.current;
+
+    if (cleanIncoming.resetEpoch > resetEpochRef.current) {
+      resetEpochRef.current = cleanIncoming.resetEpoch;
+      const applied = applyDurableProgressToState(curr, cleanIncoming);
+      stateRef.current = applied.state;
+      setState(applied.state);
+      if (applied.blockedGate !== null) {
+        setCampaignGateAlert(applied.blockedGate);
+      }
+      return;
+    }
+
+    if (cleanIncoming.resetEpoch < resetEpochRef.current) {
+      return;
+    }
+
+    const currProgress = extractDurableProgressFromSave(curr, resetEpochRef.current);
+    const merged = reconcileDurableProgress(currProgress, cleanIncoming);
+    if (
+      serializeDurableProgressStorage(merged) === serializeDurableProgressStorage(currProgress)
+    ) {
+      return;
+    }
+
+    const applied = applyDurableProgressToState(curr, merged);
+    stateRef.current = applied.state;
+    setState(applied.state);
+    if (applied.blockedGate !== null) {
+      setCampaignGateAlert(applied.blockedGate);
+    }
+  }, []);
+
+  // Synchronize explicit mode & durable progress across browser tabs
   useEffect(() => {
     if (typeof window === 'undefined') return;
+
+    const syncFromStorage = () => {
+      const storedMode = readStoredExplicitMode();
+      if (storedMode !== null) {
+        applyIncomingExplorerMode(storedMode);
+      }
+      const storedProgress = readStoredDurableProgress();
+      if (storedProgress !== null) {
+        applyIncomingDurableProgress(storedProgress);
+      }
+    };
 
     const handleStorage = (e: StorageEvent) => {
       if (e.key === MODE_STORAGE_KEY) {
@@ -732,15 +1143,14 @@ export function useGameStore() {
         if (nextMode !== null) {
           applyIncomingExplorerMode(nextMode);
         }
+      } else if (e.key === PROGRESS_STORAGE_KEY) {
+        const nextProgress = parseDurableProgressStorage(e.newValue);
+        if (nextProgress !== null) {
+          applyIncomingDurableProgress(nextProgress);
+        }
       } else if (e.key === null) {
         applyIncomingExplorerMode(DEFAULT_SAVE.explorerMode);
-      }
-    };
-
-    const syncFromStorage = () => {
-      const storedMode = readStoredExplicitMode();
-      if (storedMode !== null) {
-        applyIncomingExplorerMode(storedMode);
+        applyIncomingDurableProgress(createResetDurableProgress(resetEpochRef.current));
       }
     };
 
@@ -759,13 +1169,21 @@ export function useGameStore() {
       try {
         channel = new BroadcastChannel(MODE_SYNC_CHANNEL);
         channel.onmessage = (ev: MessageEvent) => {
+          if (!ev.data || typeof ev.data !== 'object') return;
           if (
-            ev.data &&
-            typeof ev.data === 'object' &&
             ev.data.type === 'EXPLORER_MODE_CHANGED' &&
             typeof ev.data.explorerMode === 'boolean'
           ) {
             applyIncomingExplorerMode(ev.data.explorerMode);
+          } else if (
+            ev.data.type === 'DURABLE_PROGRESS_UPDATED' &&
+            ev.data.progress &&
+            typeof ev.data.progress === 'object'
+          ) {
+            const parsed = canonicalizeDurableProgress(
+              ev.data.progress as Partial<DurableProgressRecord>
+            );
+            applyIncomingDurableProgress(parsed);
           }
         };
       } catch {
@@ -779,7 +1197,68 @@ export function useGameStore() {
       document.removeEventListener('visibilitychange', handleVisibility);
       channel?.close();
     };
-  }, [applyIncomingExplorerMode]);
+  }, [applyIncomingExplorerMode, applyIncomingDurableProgress]);
+
+  const commitDurableMutation = useCallback(
+    <T extends { state: GameSaveState; xpAwarded: number }>(
+      mutator: (reconciledState: GameSaveState) => T
+    ): T => {
+      const storedMode = readStoredExplicitMode();
+      let working = stateRef.current;
+      if (storedMode !== null && storedMode !== working.explorerMode) {
+        working = setExplorerModePure(working, storedMode).state;
+      }
+
+      const storedProgress = readStoredDurableProgress();
+      let baseProgress = extractDurableProgressFromSave(working, resetEpochRef.current);
+      if (storedProgress) {
+        if (storedProgress.resetEpoch !== resetEpochRef.current) {
+          // Intentional reset in another tab invalidates pre-reset in-memory progress
+          resetEpochRef.current = storedProgress.resetEpoch;
+          baseProgress = storedProgress;
+        } else {
+          baseProgress = reconcileDurableProgress(storedProgress, baseProgress);
+        }
+      }
+
+      const reconciledState = applyDurableProgressToState(working, baseProgress).state;
+      const mutated = mutator(reconciledState);
+      const nextProgress = extractDurableProgressFromSave(
+        mutated.state,
+        resetEpochRef.current
+      );
+      const syncedResultState: GameSaveState = {
+        ...mutated.state,
+        xp: nextProgress.xp,
+        nodeProgress: nextProgress.nodeProgress,
+        claimedRewards: nextProgress.claimedRewards,
+      };
+      const deltaXp = Math.max(0, nextProgress.xp - baseProgress.xp);
+
+      const serializedProgress = serializeDurableProgressStorage(nextProgress);
+      try {
+        const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
+        window.localStorage.setItem(PROGRESS_STORAGE_KEY, serializedProgress);
+        window.localStorage.setItem(
+          STORAGE_KEY,
+          serializeOrdinarySaveState(syncedResultState, rawMode, serializedProgress)
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+
+      broadcastCrossTabSync({ type: 'DURABLE_PROGRESS_UPDATED', progress: nextProgress });
+      stateRef.current = syncedResultState;
+      setState(syncedResultState);
+
+      return {
+        ...mutated,
+        state: syncedResultState,
+        xpAwarded: deltaXp,
+      };
+    },
+    []
+  );
 
   const getNodeProgress = useCallback(
     (nodeId: string): NodeProgress => {
@@ -790,47 +1269,60 @@ export function useGameStore() {
 
   const markParticipationDone = useCallback(
     (nodeId: string, dim: 'learnDone' | 'lab2dDone' | 'studio3dDone'): number => {
-      let gained = 0;
-      setState((prev) => {
-        const res = recordParticipationPure(prev, nodeId, dim);
-        gained = res.xpAwarded;
-        return res.state;
-      });
-      return gained;
+      const res = commitDurableMutation((reconciled) =>
+        recordParticipationPure(reconciled, nodeId, dim)
+      );
+      return res.xpAwarded;
     },
-    []
+    [commitDurableMutation]
   );
 
   const recordQuestStageSolved = useCallback(
-    (nodeId: string, stageId: string, totalStages: number): { xpAwarded: number; completedAllQuests: boolean } => {
-      let info = { xpAwarded: 0, completedAllQuests: false };
-      setState((prev) => {
-        const res = recordQuestStagePure(prev, nodeId, stageId, totalStages);
-        info = { xpAwarded: res.xpAwarded, completedAllQuests: res.completedAllQuests };
-        return res.state;
-      });
-      return info;
+    (
+      nodeId: string,
+      stageId: string,
+      totalStages: number
+    ): { xpAwarded: number; completedAllQuests: boolean } => {
+      const res = commitDurableMutation((reconciled) =>
+        recordQuestStagePure(reconciled, nodeId, stageId, totalStages)
+      );
+      return { xpAwarded: res.xpAwarded, completedAllQuests: res.completedAllQuests };
     },
-    []
+    [commitDurableMutation]
   );
 
   const recordArcadeResult = useCallback(
     (nodeId: string, score: number, earnedStars: 0 | 1 | 2 | 3): number => {
-      let gained = 0;
-      setState((prev) => {
-        const res = recordArcadePure(prev, nodeId, score, earnedStars);
-        gained = res.xpAwarded;
-        return res.state;
-      });
-      return gained;
+      const res = commitDurableMutation((reconciled) =>
+        recordArcadePure(reconciled, nodeId, score, earnedStars)
+      );
+      return res.xpAwarded;
     },
-    []
+    [commitDurableMutation]
   );
 
   const updateSession = useCallback((patch: Partial<SessionState>) => {
     const storedMode = readStoredExplicitMode();
+    const storedProgress = readStoredDurableProgress();
     let base = stateRef.current;
     let nextGate: CampaignGateAlert | null | undefined;
+
+    if (storedProgress) {
+      if (storedProgress.resetEpoch !== resetEpochRef.current) {
+        resetEpochRef.current = storedProgress.resetEpoch;
+        const applied = applyDurableProgressToState(base, storedProgress);
+        base = applied.state;
+        if (applied.blockedGate !== null) nextGate = applied.blockedGate;
+      } else {
+        const merged = reconcileDurableProgress(
+          storedProgress,
+          extractDurableProgressFromSave(base, resetEpochRef.current)
+        );
+        const applied = applyDurableProgressToState(base, merged);
+        base = applied.state;
+        if (applied.blockedGate !== null) nextGate = applied.blockedGate;
+      }
+    }
 
     if (storedMode !== null && storedMode !== base.explorerMode) {
       const reconciled = setExplorerModePure(base, storedMode);
@@ -870,17 +1362,38 @@ export function useGameStore() {
   }, []);
 
   const toggleExplorerMode = useCallback(() => {
-    const authoritativeCurrent = readStoredExplicitMode() ?? stateRef.current.explorerMode;
+    const storedProgress = readStoredDurableProgress();
+    let working = stateRef.current;
+    if (storedProgress) {
+      if (storedProgress.resetEpoch !== resetEpochRef.current) {
+        resetEpochRef.current = storedProgress.resetEpoch;
+        working = applyDurableProgressToState(working, storedProgress).state;
+      } else {
+        working = applyDurableProgressToState(
+          working,
+          reconcileDurableProgress(
+            storedProgress,
+            extractDurableProgressFromSave(working, resetEpochRef.current)
+          )
+        ).state;
+      }
+    }
+
+    const authoritativeCurrent = readStoredExplicitMode() ?? working.explorerMode;
     const nextExplorer = !authoritativeCurrent;
-    const res = setExplorerModePure(stateRef.current, nextExplorer);
+    const res = setExplorerModePure(working, nextExplorer);
     const serializedMode = serializeExplicitModeStorage(nextExplorer);
     try {
+      const rawProgress = window.localStorage.getItem(PROGRESS_STORAGE_KEY);
       window.localStorage.setItem(MODE_STORAGE_KEY, serializedMode);
-      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(res.state, serializedMode));
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        serializeOrdinarySaveState(res.state, serializedMode, rawProgress)
+      );
     } catch {
       // ignore storage quota errors
     }
-    broadcastExplicitMode(nextExplorer);
+    broadcastCrossTabSync({ type: 'EXPLORER_MODE_CHANGED', explorerMode: nextExplorer });
     stateRef.current = res.state;
     setState(res.state);
     setCampaignGateAlert(res.blockedGate);
@@ -888,10 +1401,25 @@ export function useGameStore() {
 
   const applyUrlNavigation = useCallback((search: string) => {
     const storedMode = readStoredExplicitMode();
-    const base =
-      storedMode !== null && storedMode !== stateRef.current.explorerMode
-        ? setExplorerModePure(stateRef.current, storedMode).state
-        : stateRef.current;
+    const storedProgress = readStoredDurableProgress();
+    let base = stateRef.current;
+    if (storedProgress) {
+      if (storedProgress.resetEpoch !== resetEpochRef.current) {
+        resetEpochRef.current = storedProgress.resetEpoch;
+        base = applyDurableProgressToState(base, storedProgress).state;
+      } else {
+        base = applyDurableProgressToState(
+          base,
+          reconcileDurableProgress(
+            storedProgress,
+            extractDurableProgressFromSave(base, resetEpochRef.current)
+          )
+        ).state;
+      }
+    }
+    if (storedMode !== null && storedMode !== base.explorerMode) {
+      base = setExplorerModePure(base, storedMode).state;
+    }
     const res = resolveUrlNavigation(search, base);
     stateRef.current = res.state;
     setState(res.state);
@@ -916,22 +1444,36 @@ export function useGameStore() {
   }, []);
 
   const resetProgress = useCallback(() => {
-    const resetState: GameSaveState = {
-      ...DEFAULT_SAVE,
+    const storedProgress = readStoredDurableProgress();
+    const latestEpoch = Math.max(resetEpochRef.current, storedProgress?.resetEpoch ?? 0);
+    const resetRecord = createResetDurableProgress(latestEpoch);
+    resetEpochRef.current = resetRecord.resetEpoch;
+
+    const latestMode = readStoredExplicitMode() ?? stateRef.current.explorerMode;
+    const baseResetState: GameSaveState = {
+      ...stateRef.current,
+      explorerMode: latestMode,
+      xp: resetRecord.xp,
+      nodeProgress: resetRecord.nodeProgress,
+      claimedRewards: resetRecord.claimedRewards,
       hasSeenWelcome: true,
-      session: { ...DEFAULT_SESSION },
     };
-    const serializedMode = serializeExplicitModeStorage(DEFAULT_SAVE.explorerMode);
+    const applied = applyDurableProgressToState(baseResetState, resetRecord);
+    const serializedProgress = serializeDurableProgressStorage(resetRecord);
     try {
-      window.localStorage.setItem(MODE_STORAGE_KEY, serializedMode);
-      window.localStorage.setItem(STORAGE_KEY, serializeOrdinarySaveState(resetState, serializedMode));
+      const rawMode = window.localStorage.getItem(MODE_STORAGE_KEY);
+      window.localStorage.setItem(PROGRESS_STORAGE_KEY, serializedProgress);
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        serializeOrdinarySaveState(applied.state, rawMode, serializedProgress)
+      );
     } catch {
       // ignore storage quota errors
     }
-    broadcastExplicitMode(DEFAULT_SAVE.explorerMode);
-    stateRef.current = resetState;
-    setState(resetState);
-    setCampaignGateAlert(null);
+    broadcastCrossTabSync({ type: 'DURABLE_PROGRESS_UPDATED', progress: resetRecord });
+    stateRef.current = applied.state;
+    setState(applied.state);
+    setCampaignGateAlert(applied.blockedGate);
   }, []);
 
   const totalStars = Object.values(state.nodeProgress).reduce((acc, p) => acc + p.stars, 0);

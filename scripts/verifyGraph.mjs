@@ -33,6 +33,7 @@ await build({
       export {
         DEFAULT_SAVE,
         MODE_STORAGE_KEY,
+        PROGRESS_STORAGE_KEY,
         migrateSaveState,
         recordParticipationPure,
         recordQuestStagePure,
@@ -45,6 +46,14 @@ await build({
         parseExplicitModeStorage,
         serializeExplicitModeStorage,
         serializeOrdinarySaveState,
+        computeXpFromClaimedRewards,
+        canonicalizeDurableProgress,
+        extractDurableProgressFromSave,
+        parseDurableProgressStorage,
+        serializeDurableProgressStorage,
+        reconcileDurableProgress,
+        createResetDurableProgress,
+        applyDurableProgressToState,
       } from './src/state/useGameStore.ts';
     `,
     resolveDir: repoRoot,
@@ -77,6 +86,7 @@ try {
     evaluateQuestCalibration,
     DEFAULT_SAVE,
     MODE_STORAGE_KEY,
+    PROGRESS_STORAGE_KEY,
     migrateSaveState,
     recordParticipationPure,
     recordQuestStagePure,
@@ -89,6 +99,14 @@ try {
     parseExplicitModeStorage,
     serializeExplicitModeStorage,
     serializeOrdinarySaveState,
+    computeXpFromClaimedRewards,
+    canonicalizeDurableProgress,
+    extractDurableProgressFromSave,
+    parseDurableProgressStorage,
+    serializeDurableProgressStorage,
+    reconcileDurableProgress,
+    createResetDurableProgress,
+    applyDurableProgressToState,
   } = mod;
 
   const errors = [];
@@ -613,6 +631,148 @@ try {
   assert(
     tabAReloaded.state.explorerMode === false && tabAReloaded.state.session.activeArenaNodeId === null,
     'Tab A reload must remain in Campaign mode after ordinary session writes from Tab B'
+  );
+
+  // 8. Cross-Tab Durable Progress Reconciliation, Canonical Reward Identities, Reset Epoch & Migration
+  assert(Boolean(PROGRESS_STORAGE_KEY), 'PROGRESS_STORAGE_KEY must be defined');
+
+  const freshA = migrateSaveState(DEFAULT_SAVE);
+  const freshB = migrateSaveState(DEFAULT_SAVE);
+  const tabAPart = recordParticipationPure(freshA, 'k2-counting-place-value', 'lab2dDone').state;
+  const tabBPart = recordParticipationPure(freshB, 'g35-fractions-decimals', 'lab2dDone').state;
+  const durA = extractDurableProgressFromSave(tabAPart, 0);
+  const durB = extractDurableProgressFromSave(tabBPart, 0);
+
+  // Commutative reconciliation across both write orders -> 30 XP & both flags preserved
+  const mergedAB = reconcileDurableProgress(durA, durB);
+  const mergedBA = reconcileDurableProgress(durB, durA);
+  assert(
+    mergedAB.xp === 30 &&
+      mergedBA.xp === 30 &&
+      mergedAB.nodeProgress['k2-counting-place-value']?.lab2dDone === true &&
+      mergedAB.nodeProgress['g35-fractions-decimals']?.lab2dDone === true &&
+      mergedBA.nodeProgress['k2-counting-place-value']?.lab2dDone === true &&
+      mergedBA.nodeProgress['g35-fractions-decimals']?.lab2dDone === true,
+    `Commutative lab reconciliation failed: AB=${mergedAB.xp}, BA=${mergedBA.xp}`
+  );
+
+  // Duplicate same-lab award from both tabs -> 15 XP total
+  const tabADup = recordParticipationPure(freshA, 'k2-counting-place-value', 'lab2dDone').state;
+  const tabBDup = recordParticipationPure(freshB, 'k2-counting-place-value', 'lab2dDone').state;
+  const mergedDup = reconcileDurableProgress(
+    extractDurableProgressFromSave(tabADup, 0),
+    extractDurableProgressFromSave(tabBDup, 0)
+  );
+  assert(
+    mergedDup.xp === 15 &&
+      computeXpFromClaimedRewards(mergedDup.claimedRewards) === 15 &&
+      mergedDup.claimedRewards['k2-counting-place-value:lab2dDone'] === true,
+    `Duplicate same-lab award across tabs expected 15 XP, got ${mergedDup.xp}`
+  );
+
+  // Ordinary session write from a stale tab never overwrites durable progress or explicit mode
+  const serializedMerged = serializeDurableProgressStorage(mergedAB);
+  const staleOrdinaryWrite = serializeOrdinarySaveState(
+    {
+      ...freshB,
+      xp: 0,
+      nodeProgress: {},
+      claimedRewards: {},
+      session: { ...freshB.session, worldView: 'curriculum-grid', activeDimension: 'studio3d' },
+    },
+    explicitFalseRaw,
+    serializedMerged
+  );
+  const reloadAfterStaleSession = resolveInitialLoad(
+    staleOrdinaryWrite,
+    '?view=curriculum-grid',
+    explicitFalseRaw,
+    serializedMerged
+  );
+  assert(
+    reloadAfterStaleSession.state.xp === 30 &&
+      reloadAfterStaleSession.state.explorerMode === false &&
+      reloadAfterStaleSession.state.nodeProgress['k2-counting-place-value']?.lab2dDone === true &&
+      reloadAfterStaleSession.state.nodeProgress['g35-fractions-decimals']?.lab2dDone === true,
+    'Stale tab session write must preserve durable 30 XP and explicit Campaign mode'
+  );
+
+  // Intentional reset bumps resetEpoch so stale epoch-0 records cannot repopulate epoch-1 state
+  const resetRec = createResetDurableProgress(mergedAB.resetEpoch);
+  assert(resetRec.resetEpoch === 1 && resetRec.xp === 0, 'Reset record must bump resetEpoch to 1 with 0 XP');
+  const staleAfterReset = reconcileDurableProgress(resetRec, mergedAB);
+  const staleAfterResetRev = reconcileDurableProgress(mergedAB, resetRec);
+  assert(
+    staleAfterReset.resetEpoch === 1 &&
+      staleAfterReset.xp === 0 &&
+      Object.keys(staleAfterReset.nodeProgress).length === 0 &&
+      staleAfterResetRev.resetEpoch === 1 &&
+      staleAfterResetRev.xp === 0,
+    'Stale pre-reset records must never resurrect progress after intentional reset'
+  );
+  const appliedAfterReset = applyDurableProgressToState(
+    { ...tabBFreeState, explorerMode: false },
+    staleAfterReset
+  );
+  assert(
+    appliedAfterReset.state.xp === 0 &&
+      appliedAfterReset.state.explorerMode === false &&
+      appliedAfterReset.state.session.activeArenaNodeId === null,
+    'Applying reset progress in Campaign mode keeps Campaign intact and closes locked arena'
+  );
+
+  // Concurrent quest stages (q1+q2 in Tab A, q3 in Tab B) + concurrent arcade results
+  const pvQ = NODE_BY_ID['k2-counting-place-value'].tactileQuests;
+  let tabAQuest = recordQuestStagePure(freshA, 'k2-counting-place-value', pvQ[0].id, pvQ.length).state;
+  tabAQuest = recordQuestStagePure(tabAQuest, 'k2-counting-place-value', pvQ[1].id, pvQ.length).state;
+  const tabBQuest = recordQuestStagePure(freshB, 'k2-counting-place-value', pvQ[2].id, pvQ.length).state;
+  const mergedQuests = reconcileDurableProgress(
+    extractDurableProgressFromSave(tabAQuest, 0),
+    extractDurableProgressFromSave(tabBQuest, 0)
+  );
+  // 3 stages * 15 XP + quest complete 20 XP + star:1 30 XP = 95 XP
+  assert(
+    mergedQuests.xp === 95 &&
+      mergedQuests.nodeProgress['k2-counting-place-value']?.questDone === true &&
+      mergedQuests.nodeProgress['k2-counting-place-value']?.stars === 1 &&
+      getTopicAccess('k2-addition-subtraction', mergedQuests.nodeProgress, false, NODE_BY_ID).unlocked === true,
+    `Concurrent quest merge expected 95 XP & 1 star unlocking child, got ${mergedQuests.xp} XP, stars=${mergedQuests.nodeProgress['k2-counting-place-value']?.stars}`
+  );
+
+  const arcA = extractDurableProgressFromSave(recordArcadePure(freshA, 'k2-counting-place-value', 310, 2).state, 0);
+  const arcB = extractDurableProgressFromSave(recordArcadePure(freshB, 'k2-counting-place-value', 520, 3).state, 0);
+  const mergedArc = reconcileDurableProgress(arcA, arcB);
+  assert(
+    mergedArc.nodeProgress['k2-counting-place-value']?.highScore === 520 &&
+      mergedArc.nodeProgress['k2-counting-place-value']?.arcadeStars === 3 &&
+      mergedArc.nodeProgress['k2-counting-place-value']?.stars === 3 &&
+      mergedArc.xp === 90,
+    `Concurrent arcade merge failed: xp=${mergedArc.xp}, highScore=${mergedArc.nodeProgress['k2-counting-place-value']?.highScore}`
+  );
+
+  // Migrating an existing cab4a67 save (STORAGE_KEY only, no PROGRESS_STORAGE_KEY yet) preserves progress cleanly
+  const cab4a67Raw = JSON.stringify({
+    ...mergedAB,
+    schemaVersion: 2,
+    explorerMode: false,
+    cognitiveDepth: 'builder',
+    zenMode: false,
+    audioMuted: false,
+    hasSeenWelcome: true,
+    session: { ...DEFAULT_SAVE.session, activeDimension: 'lab2d' },
+  });
+  const migratedNoProgressKey = resolveInitialLoad(cab4a67Raw, '', null, null);
+  assert(
+    migratedNoProgressKey.state.xp === 30 &&
+      migratedNoProgressKey.state.explorerMode === false &&
+      migratedNoProgressKey.state.nodeProgress['k2-counting-place-value']?.lab2dDone === true &&
+      migratedNoProgressKey.state.nodeProgress['g35-fractions-decimals']?.lab2dDone === true &&
+      migratedNoProgressKey.resetEpoch === 0,
+    'Migration from cab4a67 save without PROGRESS_STORAGE_KEY must preserve 30 XP and Campaign mode'
+  );
+  assert(
+    Boolean(parseDurableProgressStorage(serializeDurableProgressStorage(canonicalizeDurableProgress(mergedAB)))),
+    'Round-trip DurableProgressRecord serialization failed'
   );
 
   console.log(

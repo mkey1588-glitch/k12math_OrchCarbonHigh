@@ -10,6 +10,7 @@ import {
   Unlock,
   Lock,
   Music,
+  RotateCcw,
 } from 'lucide-react';
 import { WorldViewMode } from '../../types/curriculum';
 import { getPlayerRank } from '../../state/useGameStore';
@@ -27,6 +28,7 @@ interface TopNavHudProps {
   onToggleExplorerMode: () => void;
   audioMuted: boolean;
   onToggleAudioMuted: () => void;
+  onResetProgress?: () => void;
 }
 
 export const TopNavHud: React.FC<TopNavHudProps> = ({
@@ -41,10 +43,12 @@ export const TopNavHud: React.FC<TopNavHudProps> = ({
   onToggleExplorerMode,
   audioMuted,
   onToggleAudioMuted,
+  onResetProgress,
 }) => {
   const rank = getPlayerRank(xp);
   const pct = Math.min(100, Math.round((rank.currentLevelXp / rank.nextLevelXp) * 100));
   const [ambientOn, setAmbientOn] = useState(soundEngine.isAmbientOn());
+  const [confirmingReset, setConfirmingReset] = useState(false);
 
   const handleToggleAmbient = () => {
     const next = soundEngine.toggleAmbientPad();
@@ -201,6 +205,46 @@ export const TopNavHud: React.FC<TopNavHudProps> = ({
           >
             {audioMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-cyan-300" />}
           </button>
+
+          {onResetProgress && (
+            confirmingReset ? (
+              <div className="flex items-center gap-1" role="group" aria-label="Confirm progress reset">
+                <button
+                  type="button"
+                  aria-label="Confirm reset learning progress"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    onResetProgress();
+                    setConfirmingReset(false);
+                  }}
+                  className="px-2 py-1.5 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-semibold border border-rose-400/50 cursor-pointer"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  aria-label="Cancel reset learning progress"
+                  onClick={() => setConfirmingReset(false)}
+                  className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] border border-white/10 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label="Reset learning progress"
+                title="Reset learning progress"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setConfirmingReset(true);
+                }}
+                className="p-2 rounded-lg bg-slate-900/70 border border-white/10 text-slate-400 hover:text-rose-300 hover:border-rose-400/40 transition cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+            )
+          )}
         </div>
       </div>
     </header>

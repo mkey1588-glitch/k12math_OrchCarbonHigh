@@ -29,6 +29,7 @@ export function App() {
     toggleZenMode,
     toggleAudioMuted,
     dismissWelcome,
+    resetProgress,
   } = useGameStore();
 
   const [historyStack, setHistoryStack] = useState<string[]>([]);
@@ -191,6 +192,11 @@ export function App() {
         onToggleExplorerMode={handleToggleExplorerMode}
         audioMuted={state.audioMuted}
         onToggleAudioMuted={toggleAudioMuted}
+        onResetProgress={() => {
+          resetProgress();
+          setHistoryStack([]);
+          showToast('Learning progress reset to 0 XP.');
+        }}
       />
 
       {!state.hasSeenWelcome && (
