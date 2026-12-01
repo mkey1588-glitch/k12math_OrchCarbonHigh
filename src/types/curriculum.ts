@@ -187,6 +187,8 @@ export interface ChallengeQuestion {
   explanation: string;
 }
 
+export type FractionTransferSkill = 'unit' | 'general';
+
 export interface FractionTransferItemRecord {
   itemId: string;
   hintUsed: boolean;
@@ -198,7 +200,25 @@ export interface FractionTransferItemRecord {
   earnedEvidence: boolean;
 }
 
+export interface GeneralFractionTransferTrackState {
+  stage: 'explore' | 'guided' | 'transfer';
+  guidedWrongCount: number;
+  guidedCorrected: boolean;
+  setIndex: number;
+  currentItemIndex: number;
+  setExhausted: boolean;
+  practiceSeq: number;
+  practiceItemId: string | null;
+  activeItemId: string;
+  currentItemHinted: boolean;
+  currentItemWrongAttempted: boolean;
+  transferVerified: boolean;
+  evidenceItemId: string | null;
+}
+
 export interface FractionTransferState {
+  activeTrack: FractionTransferSkill;
+  trackSeq: number;
   stage: 'explore' | 'guided' | 'transfer';
   assistedPracticeCount: number;
   guidedWrongCount: number;
@@ -214,6 +234,7 @@ export interface FractionTransferState {
   transferVerified: boolean;
   evidenceItemId: string | null;
   itemRecords: Record<string, FractionTransferItemRecord>;
+  general: GeneralFractionTransferTrackState;
 }
 
 export interface NodeProgress {

@@ -837,4 +837,239 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
 
     await context.close();
   });
+
+  test('P1: Set 3 generated ID stability & Multi-Part item bank outcomes (2/3 > 3/5, 3/4 = 6/8, 2/5 < 5/8, 3/5 < 2/3)', async ({
+    page,
+  }) => {
+    await page.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panel = page.locator('#arena-panel-lab2d');
+
+    // Baseline check: advance Unit Fractions through Set 1 & Set 2 into Set 3 and confirm stable generated ID after reload
+    await panel.getByRole('button', { name: 'Continue to Guided Comparison' }).click();
+    await panel.locator('input[name="guided-unit-fraction"]').first().check();
+    await panel.getByRole('button', { name: 'Check Comparison' }).click();
+    await panel.getByRole('button', { name: 'Continue to Unaided Transfer' }).click();
+    for (let s = 0; s < 2; s++) {
+      for (let i = 0; i < 4; i++) {
+        await panel.getByRole('button', { name: /Optional Hint/i }).click();
+        await panel.getByRole('button', { name: 'Load Fresh Transfer Problem' }).click();
+      }
+      await expect(panel.getByRole('heading', { name: new RegExp(`Stage 3: Set ${s + 1} Complete`) })).toBeVisible();
+      await panel.getByRole('button', { name: /Start Fresh Transfer Set/i }).click();
+    }
+
+    await expect(panel).toContainText('Set 3 • Item 1 of 4');
+    const genRadioNameBeforeReload = await panel.locator('input[type="radio"]').first().getAttribute('name');
+    expect(genRadioNameBeforeReload).toMatch(/^transfer-item-transfer-gen-s2-i0-/);
+
+    await page.reload();
+    await expect(panel).toContainText('Set 3 • Item 1 of 4');
+    await expect(panel.locator('input[type="radio"]').first()).toHaveAttribute('name', genRadioNameBeforeReload!);
+
+    // Solve Set 3 Unit item -> earns Unit-Fraction Transfer, while Multi-Part & Equivalence remains unearned
+    await panel.locator('input[type="radio"]').nth(1).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel).toContainText('Unit-Fraction Unaided Transfer: Verified (1/1)');
+    await expect(panel).toContainText('Multi-Part & Equivalence: Not yet earned');
+
+    // Switch via bridge CTA to Skill 2: Multi-Part & Equivalence
+    await panel.getByRole('button', { name: /Continue to Skill 2: Multi-Part & Equivalence/i }).click();
+    await expect(panel.getByRole('heading', { name: 'Stage 2: Guided Multi-Part Fraction Comparison' })).toBeVisible();
+    await panel.locator('input[name="guided-general-fraction"]').first().check();
+    await panel.getByRole('button', { name: 'Check Comparison' }).click();
+    await expect(panel.getByRole('alert')).toContainText('2/3 = 4/6 and 5/6 = 5/6');
+
+    await panel.locator('input[name="guided-general-fraction"]').nth(1).check();
+    await panel.getByRole('button', { name: 'Check Comparison' }).click();
+    await panel.getByRole('button', { name: 'Continue to Multi-Part Transfer' }).click();
+
+    // Item 0: 2/3 > 3/5 (Botanical Mosaic Walkways), zero initial answer leakage, named controls
+    await expect(panel).toContainText('Botanical Mosaic Walkways');
+    await expect(panel).toContainText('2/3 m');
+    await expect(panel).toContainText('3/5 m');
+    expect(await panel.innerText()).not.toContain('10/15');
+    const radios0 = panel.locator('input[type="radio"]');
+    await expect(radios0.nth(0)).toHaveAccessibleName(/2\/3 m > 3\/5 m/);
+    await expect(radios0.nth(1)).toHaveAccessibleName(/2\/3 m < 3\/5 m/);
+    await expect(radios0.nth(2)).toHaveAccessibleName(/2\/3 m = 3\/5 m/);
+
+    await radios0.nth(0).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel.getByRole('status').filter({ hasText: 'Unaided Transfer Evidence Earned!' })).toContainText('10/15 > 9/15');
+    await expect(panel).toContainText('Multi-Part & Equivalence: Verified (1/1)');
+    expect(await getHudXp(page)).toBe(0);
+
+    // Advance to Item 1: 3/4 = 6/8 (exact equivalence acceptance, zero duplicate evidence)
+    await panel.getByRole('button', { name: 'Practice Another Fresh Item' }).click();
+    await expect(panel).toContainText('Greenhouse Skylight Panels');
+    expect(await panel.innerText()).not.toContain('both equal 6/8');
+    await panel.locator('input[type="radio"]').nth(2).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel.getByRole('status').filter({ hasText: 'already recorded (1/1)' })).toContainText('3/4 panel = 6/8 panel!');
+    expect(await getHudXp(page)).toBe(0);
+
+    // Advance to Item 2: 2/5 < 5/8 (denominator-alone trap: explains wrong > via equivalent partitions)
+    await panel.getByRole('button', { name: 'Practice Another Fresh Item' }).click();
+    await expect(panel).toContainText('Orchard Cider Casks');
+    await panel.locator('input[type="radio"]').nth(0).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel.getByRole('alert')).toContainText('16/40 and 5/8 = 25/40');
+    await panel.locator('input[type="radio"]').nth(1).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel.getByRole('status').filter({ hasText: 'Assisted Practice Recorded!' })).toBeVisible();
+
+    // Advance to Item 3: 3/5 < 2/3 (reverse comparison exact acceptance; same pair stays practice-only)
+    await panel.getByRole('button', { name: 'Load Fresh Transfer Problem' }).click();
+    await expect(panel).toContainText('Timber Boatyard Beams');
+    expect(await panel.innerText()).not.toContain('9/15 < 10/15');
+    await panel.locator('input[type="radio"]').nth(1).check();
+    await panel.getByRole('button', { name: 'Submit Transfer Answer' }).click();
+    await expect(panel.getByRole('status').filter({ hasText: 'Assisted Practice Recorded!' })).toContainText('3/5 m < 2/3 m!');
+    await expect(panel).toContainText('Multi-Part & Equivalence: Verified (1/1)');
+    expect(await getHudXp(page)).toBe(0);
+  });
+
+  test('P1: 390x844 keyboard Multi-Part wrong/hinted item stays practice across nav/reload/2 tabs, two-tab next item converges & fresh pair earns evidence', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const pageA = await context.newPage();
+    await pageA.setViewportSize({ width: 390, height: 844 });
+    await pageA.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+    const panelA = pageA.locator('#arena-panel-lab2d');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Strictly by keyboard: select Skill 2, go Guided, solve 2/3 < 5/6, enter Stage 3
+    const skill2Btn = panelA.getByRole('button', { name: /Skill 2: Multi-Part & Equivalence/i });
+    await skill2Btn.focus();
+    await pageA.keyboard.press('Enter');
+    await expect(skill2Btn).toHaveAttribute('aria-pressed', 'true');
+
+    const toGuidedBtn = panelA.getByRole('button', { name: /Continue to Guided Multi-Part Comparison/i });
+    await panelA.getByRole('button', { name: '1. Explore Fraction Lab' }).focus();
+    await tabUntilFocused(pageA, toGuidedBtn);
+    await pageA.keyboard.press('Enter');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    const guidedRadios = panelA.locator('input[name="guided-general-fraction"]');
+    await tabUntilFocused(pageA, guidedRadios.first());
+    await pageA.keyboard.press('ArrowDown');
+    await expect(guidedRadios.nth(1)).toBeChecked();
+    await tabUntilFocused(pageA, panelA.getByRole('button', { name: 'Check Comparison' }));
+    await pageA.keyboard.press('Enter');
+    await expect(panelA).toContainText('2/3 tart < 5/6 tart!');
+
+    const toTransferBtn = panelA.getByRole('button', { name: 'Continue to Multi-Part Transfer' });
+    await tabUntilFocused(pageA, toTransferBtn);
+    await pageA.keyboard.press('Enter');
+
+    // Stage 3 Item 0 (2/3 > 3/5): unspoiled initial state at 390x844
+    await expect(panelA).toContainText('Botanical Mosaic Walkways');
+    expect(await panelA.innerText()).not.toContain('10/15');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Keyboard wrong comparison (2/3 < 3/5)
+    const submitBtnA = panelA.getByRole('button', { name: 'Submit Transfer Answer' });
+    const item0Radios = panelA.locator('input[type="radio"]');
+    await tabUntilFocused(pageA, item0Radios.first());
+    await pageA.keyboard.press('ArrowDown');
+    await expect(item0Radios.nth(1)).toBeChecked();
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+
+    await expect(panelA.getByRole('alert')).toContainText('10/15 and 3/5 = 9/15');
+    await expect(panelA).toContainText('Multi-Part & Equivalence: Not yet earned');
+
+    // Navigate away to Explore Lab and back, reload A, and open second tab B -> wrong attempt remains recorded
+    await panelA.getByRole('button', { name: '1. Explore Fraction Lab' }).focus();
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('heading', { name: /Stage 1:/i })).toBeVisible();
+    await panelA.getByRole('button', { name: '3. Multi-Part & Equivalence Transfer' }).focus();
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    await pageA.reload();
+    await expect(panelA).toContainText('Botanical Mosaic Walkways');
+    await expect(panelA.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    const pageB = await context.newPage();
+    await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelB = pageB.locator('#arena-panel-lab2d');
+    await expect(panelB).toContainText('Botanical Mosaic Walkways');
+    await expect(panelB.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    // Replaying exact answer (2/3 > 3/5) on A adds zero evidence and zero XP
+    await panelA.getByRole('heading', { name: /Stage 3: Multi-Part/i }).focus();
+    await tabUntilFocused(pageA, panelA.locator('input[type="radio"]').first());
+    await pageA.keyboard.press('Space');
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA).toContainText('Assisted Practice Recorded!');
+    await expect(panelA).toContainText('Multi-Part & Equivalence: Not yet earned');
+    expect(await getHudXp(pageA)).toBe(0);
+
+    // Concurrent/convergent Load Fresh Transfer Problem across A and B -> both converge on 3/4 = 6/8
+    const nextBtnA = panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    const nextBtnB = panelB.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    await Promise.all([
+      nextBtnA.evaluate((el) => (el as HTMLButtonElement).click()),
+      nextBtnB.evaluate((el) => (el as HTMLButtonElement).click()),
+    ]);
+    await expect.poll(() => panelA.innerText()).toContain('Greenhouse Skylight Panels');
+    await expect.poll(() => panelB.innerText()).toContain('Greenhouse Skylight Panels');
+
+    await pageA.reload();
+    await expect(panelA).toContainText('Greenhouse Skylight Panels');
+
+    // Hint 3/4 = 6/8 on A -> propagates to B -> advance by keyboard to fresh 2/5 vs 5/8
+    const hintBtnA = panelA.getByRole('button', { name: /Optional Hint/i });
+    await panelA.getByRole('heading', { name: /Stage 3: Multi-Part/i }).focus();
+    await tabUntilFocused(pageA, hintBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('note')).toContainText('Hint (Assisted Practice)');
+    await expect.poll(() => panelB.innerText()).toContain('Hint (Assisted Practice)');
+
+    await tabUntilFocused(pageA, panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' }));
+    await pageA.keyboard.press('Enter');
+
+    // Orchard Cider Casks (2/5 < 5/8): solve unhinted on first attempt by keyboard -> earns Multi-Part evidence only!
+    await expect(panelA).toContainText('Orchard Cider Casks');
+    expect(await panelA.innerText()).not.toContain('16/40');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    const ciderRadios = panelA.locator('input[type="radio"]');
+    await tabUntilFocused(pageA, ciderRadios.first());
+    await pageA.keyboard.press('ArrowDown');
+    await expect(ciderRadios.nth(1)).toBeChecked();
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+
+    await expect(panelA.getByRole('status').filter({ hasText: 'Unaided Transfer Evidence Earned!' })).toContainText('16/40 < 25/40');
+    await expect(panelA).toContainText('Unit-Fraction Unaided Transfer: Not yet earned');
+    await expect(panelA).toContainText('Multi-Part & Equivalence: Verified (1/1)');
+    expect(await getHudXp(pageA)).toBe(0);
+
+    // Replaying Orchard Cider Casks cannot grant duplicate XP or duplicate rewards
+    await panelA.getByRole('heading', { name: /Stage 3: Multi-Part/i }).focus();
+    await tabUntilFocused(pageA, panelA.locator('input[type="radio"]').nth(1));
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('status').filter({ hasText: 'Assisted Practice Recorded!' })).toBeVisible();
+    await expect(panelA).toContainText('Multi-Part & Equivalence: Verified (1/1)');
+    expect(await getHudXp(pageA)).toBe(0);
+
+    // Close both tabs and verify durable persistence on cold third tab at 390x844
+    await Promise.all([pageA.close(), pageB.close()]);
+    const pageC = await context.newPage();
+    await pageC.setViewportSize({ width: 390, height: 844 });
+    await pageC.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelC = pageC.locator('#arena-panel-lab2d');
+    await expect(panelC).toContainText('Orchard Cider Casks');
+    await expect(panelC).toContainText('Unit-Fraction Unaided Transfer: Not yet earned');
+    await expect(panelC).toContainText('Multi-Part & Equivalence: Verified (1/1)');
+    expect(await pageC.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    await context.close();
+  });
 });

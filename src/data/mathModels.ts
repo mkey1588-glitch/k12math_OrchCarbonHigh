@@ -103,6 +103,12 @@ function gcdInt(a: number, b: number): number {
   return x || 1;
 }
 
+function lcmInt(a: number, b: number): number {
+  const sa = Math.max(1, Math.round(Math.abs(a)));
+  const sb = Math.max(1, Math.round(Math.abs(b)));
+  return (sa * sb) / gcdInt(sa, sb);
+}
+
 export interface FractionLabEvaluation {
   lcm: number;
   eq1: number;
@@ -345,7 +351,307 @@ export function getFractionTransferSet(setIndex: number): UnitFractionQuestion[]
   return items;
 }
 
-export function getFractionTransferItemById(itemId: string): UnitFractionQuestion | null {
+export function isUnitFractionItemId(itemId: string): boolean {
+  return itemId.startsWith('transfer-');
+}
+
+export function isGeneralFractionItemId(itemId: string): boolean {
+  return itemId.startsWith('general-');
+}
+
+export interface GeneralFractionQuestion extends UnitFractionQuestion {
+  skill: 'general';
+  leftNum: number;
+  leftDen: number;
+  rightNum: number;
+  rightDen: number;
+  unit: string;
+  wholeLabel: string;
+  exactRelation: '>' | '<' | '=';
+  pairKey: string;
+  wrongChoiceExplanations: [string, string, string];
+}
+
+export function buildGeneralFractionQuestion(cfg: {
+  id: string;
+  contextBadge: string;
+  wholeLabel: string;
+  leftLabel: string;
+  rightLabel: string;
+  leftNum: number;
+  leftDen: number;
+  rightNum: number;
+  rightDen: number;
+  unit: string;
+  promptVerb?: string;
+}): GeneralFractionQuestion {
+  const {
+    id,
+    contextBadge,
+    wholeLabel,
+    leftLabel,
+    rightLabel,
+    leftNum,
+    leftDen,
+    rightNum,
+    rightDen,
+    unit,
+    promptVerb = 'measured against the same whole',
+  } = cfg;
+
+  const lhs = leftNum * rightDen;
+  const rhs = rightNum * leftDen;
+  const exactRelation: '>' | '<' | '=' = lhs > rhs ? '>' : lhs < rhs ? '<' : '=';
+  const correctIndex: 0 | 1 | 2 = exactRelation === '>' ? 0 : exactRelation === '<' ? 1 : 2;
+
+  const commonDen = lcmInt(leftDen, rightDen);
+  const eqLeft = leftNum * (commonDen / leftDen);
+  const eqRight = rightNum * (commonDen / rightDen);
+
+  const fL = `${leftNum}/${leftDen}`;
+  const fR = `${rightNum}/${rightDen}`;
+  const pairKey = [fL, fR].sort().join('|');
+
+  const partitionText = `Splitting the same ${wholeLabel} into ${commonDen} equal parts gives ${fL} = ${eqLeft}/${commonDen} and ${fR} = ${eqRight}/${commonDen}`;
+  const denomTrapNote =
+    leftDen < rightDen && exactRelation === '<'
+      ? ` Notice that ${leftDen} < ${rightDen} does NOT mean ${fL} is larger when numerators differ (${leftNum} vs ${rightNum}).`
+      : rightDen < leftDen && exactRelation === '>'
+        ? ` Notice that ${rightDen} < ${leftDen} does NOT mean ${fR} is larger when numerators differ (${rightNum} vs ${leftNum}).`
+        : '';
+
+  const exactStatement = `${fL} ${unit} ${exactRelation} ${fR} ${unit}`;
+  const successText =
+    exactRelation === '='
+      ? `${exactStatement}! Partitioning the same ${wholeLabel} into ${commonDen} equal parts shows both equal ${eqLeft}/${commonDen}.`
+      : `${exactStatement}! ${partitionText}, so ${eqLeft}/${commonDen} ${exactRelation} ${eqRight}/${commonDen}.`;
+
+  const wrongChoiceExplanations: [string, string, string] = [
+    exactRelation === '>'
+      ? successText
+      : `${fL} is not greater than ${fR}.${denomTrapNote} ${partitionText}, so ${exactStatement}.`,
+    exactRelation === '<'
+      ? successText
+      : `${fL} is not less than ${fR}.${denomTrapNote} ${partitionText}, so ${exactStatement}.`,
+    exactRelation === '='
+      ? successText
+      : `${fL} and ${fR} do not cover the same amount of the ${wholeLabel}. ${partitionText}, giving ${eqLeft}/${commonDen} vs ${eqRight}/${commonDen}, so ${exactStatement}.`,
+  ];
+
+  const unitSuffix = unit ? ` ${unit}` : '';
+  return {
+    id,
+    skill: 'general',
+    contextBadge,
+    leftNum,
+    leftDen,
+    rightNum,
+    rightDen,
+    unit,
+    wholeLabel,
+    exactRelation,
+    pairKey,
+    prompt: `Two identical ${wholeLabel}s are ${promptVerb}: ${leftLabel} uses ${fL}${unitSuffix} vs. ${rightLabel} uses ${fR}${unitSuffix}. How do these two fractions compare?`,
+    choices: [
+      `${fL}${unitSuffix} > ${fR}${unitSuffix} (${fL} is greater than ${fR})`,
+      `${fL}${unitSuffix} < ${fR}${unitSuffix} (${fL} is less than ${fR})`,
+      `${fL}${unitSuffix} = ${fR}${unitSuffix} (${fL} is equal to ${fR})`,
+    ],
+    correctIndex,
+    guidanceText: `Compare on equal ${wholeLabel}s using a shared partition of ${commonDen} equal parts: rewrite ${fL} and ${fR} with denominator ${commonDen} rather than comparing denominators or numerators alone.`,
+    wrongChoiceExplanations,
+    successText,
+  };
+}
+
+export const GUIDED_GENERAL_FRACTION_ITEM: GeneralFractionQuestion =
+  buildGeneralFractionQuestion({
+    id: 'guided-general-tart-2_3-lt-5_6',
+    contextBadge: 'Artisan Fruit Tarts',
+    wholeLabel: '1-pan rectangular fruit tart',
+    leftLabel: 'Berry Tart tray',
+    rightLabel: 'Peach Tart tray',
+    leftNum: 2,
+    leftDen: 3,
+    rightNum: 5,
+    rightDen: 6,
+    unit: 'tart',
+    promptVerb: 'sliced evenly across the same-sized pan',
+  });
+
+export const GENERAL_FRACTION_TRANSFER_ITEMS: GeneralFractionQuestion[] = [
+  buildGeneralFractionQuestion({
+    id: 'general-mosaic-2_3-gt-3_5',
+    contextBadge: 'Botanical Mosaic Walkways',
+    wholeLabel: '1-meter walkway slab',
+    leftLabel: 'Slate Border',
+    rightLabel: 'Terracotta Border',
+    leftNum: 2,
+    leftDen: 3,
+    rightNum: 3,
+    rightDen: 5,
+    unit: 'm',
+    promptVerb: 'laid across the same 1-meter span',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-skylight-3_4-eq-6_8',
+    contextBadge: 'Greenhouse Skylight Panels',
+    wholeLabel: '1-square-meter skylight frame',
+    leftLabel: 'East Bay',
+    rightLabel: 'West Bay',
+    leftNum: 3,
+    leftDen: 4,
+    rightNum: 6,
+    rightDen: 8,
+    unit: 'panel',
+    promptVerb: 'glazed across the same-sized frame',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-cider-2_5-lt-5_8',
+    contextBadge: 'Orchard Cider Casks',
+    wholeLabel: '1-liter cider cask',
+    leftLabel: 'Amber Cask',
+    rightLabel: 'Spiced Cask',
+    leftNum: 2,
+    leftDen: 5,
+    rightNum: 5,
+    rightDen: 8,
+    unit: 'L',
+    promptVerb: 'filled in identical 1-liter casks',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-beam-3_5-lt-2_3',
+    contextBadge: 'Timber Boatyard Beams',
+    wholeLabel: '1-meter cedar hull beam',
+    leftLabel: 'Port Beam',
+    rightLabel: 'Starboard Beam',
+    leftNum: 3,
+    leftDen: 5,
+    rightNum: 2,
+    rightDen: 3,
+    unit: 'm',
+    promptVerb: 'planed along identical 1-meter timbers',
+  }),
+];
+
+export const GENERAL_FRACTION_SET_2_ITEMS: GeneralFractionQuestion[] = [
+  buildGeneralFractionQuestion({
+    id: 'general-tapestry-3_4-lt-4_5',
+    contextBadge: 'Loom Tapestry Strips',
+    wholeLabel: '1-meter linen warp',
+    leftLabel: 'Indigo Strip',
+    rightLabel: 'Saffron Strip',
+    leftNum: 3,
+    leftDen: 4,
+    rightNum: 4,
+    rightDen: 5,
+    unit: 'm',
+    promptVerb: 'woven along the same 1-meter warp width',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-ceramic-2_3-eq-6_9',
+    contextBadge: 'Ceramic Glaze Slabs',
+    wholeLabel: '1-kilogram clay slab',
+    leftLabel: 'Cobalt Slab',
+    rightLabel: 'Sage Slab',
+    leftNum: 2,
+    leftDen: 3,
+    rightNum: 6,
+    rightDen: 9,
+    unit: 'slab',
+    promptVerb: 'pressed to the same 1-kg thickness',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-solar-5_8-gt-3_5',
+    contextBadge: 'Solar Wing Arrays',
+    wholeLabel: '1-meter solar wing',
+    leftLabel: 'North Wing',
+    rightLabel: 'South Wing',
+    leftNum: 5,
+    leftDen: 8,
+    rightNum: 3,
+    rightDen: 5,
+    unit: 'wing',
+    promptVerb: 'mounted across identical 1-meter wing spans',
+  }),
+  buildGeneralFractionQuestion({
+    id: 'general-alpine-5_6-gt-7_9',
+    contextBadge: 'Alpine Provision Packs',
+    wholeLabel: '1-kilogram trail tin',
+    leftLabel: 'Summit Pack',
+    rightLabel: 'Ridge Pack',
+    leftNum: 5,
+    leftDen: 6,
+    rightNum: 7,
+    rightDen: 9,
+    unit: 'kg',
+    promptVerb: 'packed inside matching 1-kilogram tins',
+  }),
+];
+
+const GENERATED_GENERAL_CONTEXTS = [
+  { badge: 'Harbor Signal Pennants', wholeLabel: '1-meter canvas pennant', unit: 'm' },
+  { badge: 'Architectural Stained Glass', wholeLabel: '1-square-meter transom window', unit: 'window' },
+  { badge: 'Copper Apothecary Vials', wholeLabel: '1-liter copper measure', unit: 'L' },
+  { badge: 'Cartography Scale Bars', wholeLabel: '1-meter brass rule', unit: 'm' },
+  { badge: 'Botanical Nectar Jars', wholeLabel: '1-liter glass jar', unit: 'L' },
+  { badge: 'Master Luthier Ribs', wholeLabel: '1-meter maple rib', unit: 'm' },
+] as const;
+
+export function getGeneralFractionTransferSet(setIndex: number): GeneralFractionQuestion[] {
+  const safeSet = Number.isFinite(setIndex) && setIndex > 0 ? Math.floor(setIndex) : 0;
+  if (safeSet === 0) return GENERAL_FRACTION_TRANSFER_ITEMS;
+  if (safeSet === 1) return GENERAL_FRACTION_SET_2_ITEMS;
+
+  const k = 2 + (safeSet - 2) * 2;
+  const specPairs: Array<[number, number, number, number]> = [
+    [k, 2 * k + 1, k + 2, 2 * k + 3], // < where left denominator < right denominator
+    [2 * k - 1, 2 * k + 1, 2 * (2 * k - 1), 2 * (2 * k + 1)], // exact equivalence
+    [k + 3, 2 * (k + 1) + 3, k + 1, 2 * (k + 1) + 1], // > where left denominator > right denominator
+    [2 * k + 2, 2 * k + 3, 2 * k + 3, 2 * k + 5], // (m - 1)/m > m/(m + 2) for m >= 7
+  ];
+
+  return specPairs.map(([n1, d1, n2, d2], slotIdx) => {
+    const globalIdx = (safeSet - 2) * 4 + slotIdx;
+    const tmpl = GENERATED_GENERAL_CONTEXTS[globalIdx % GENERATED_GENERAL_CONTEXTS.length];
+    const seriesNum = Math.floor(globalIdx / GENERATED_GENERAL_CONTEXTS.length) + 1;
+    const contextBadge = seriesNum > 1 ? `${tmpl.badge} • Series ${seriesNum}` : tmpl.badge;
+    return buildGeneralFractionQuestion({
+      id: `general-gen-s${safeSet}-i${slotIdx}-${n1}_${d1}-${n2}_${d2}`,
+      contextBadge,
+      wholeLabel: tmpl.wholeLabel,
+      leftLabel: 'Sample A',
+      rightLabel: 'Sample B',
+      leftNum: n1,
+      leftDen: d1,
+      rightNum: n2,
+      rightDen: d2,
+      unit: tmpl.unit,
+    });
+  });
+}
+
+export function getGeneralFractionItemById(itemId: string): GeneralFractionQuestion | null {
+  const staticFound =
+    GENERAL_FRACTION_TRANSFER_ITEMS.find((it) => it.id === itemId) ??
+    GENERAL_FRACTION_SET_2_ITEMS.find((it) => it.id === itemId);
+  if (staticFound) return staticFound;
+
+  const match = /^general-gen-s(\d+)-i([0-3])-\d+_\d+-\d+_\d+$/.exec(itemId);
+  if (!match) return null;
+  const setIdx = Number(match[1]);
+  const slotIdx = Number(match[2]);
+  if (setIdx < 2) return null;
+  const item = getGeneralFractionTransferSet(setIdx)[slotIdx];
+  return item && item.id === itemId ? item : null;
+}
+
+export function getFractionTransferItemById(
+  itemId: string
+): UnitFractionQuestion | GeneralFractionQuestion | null {
+  if (isGeneralFractionItemId(itemId)) {
+    return getGeneralFractionItemById(itemId);
+  }
   const staticFound =
     FRACTION_TRANSFER_ITEMS.find((it) => it.id === itemId) ??
     FRACTION_TRANSFER_SET_2_ITEMS.find((it) => it.id === itemId);

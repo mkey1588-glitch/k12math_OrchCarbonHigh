@@ -27,8 +27,10 @@ export function App() {
     markParticipationDone,
     recordQuestStageSolved,
     recordArcadeResult,
+    selectFractionTransferTrack,
     setFractionTransferStage,
     submitGuidedUnitFraction,
+    submitGuidedGeneralFraction,
     requestFractionTransferHint,
     submitFractionTransferAttempt,
     nextFractionTransferItem,
@@ -310,8 +312,10 @@ export function App() {
               activeNode.id === FRACTION_TOPIC_ID
                 ? {
                     state: getFractionTransferState(state.nodeProgress),
+                    onSelectTrack: selectFractionTransferTrack,
                     onChangeStage: setFractionTransferStage,
                     onSubmitGuided: submitGuidedUnitFraction,
+                    onSubmitGuidedGeneral: submitGuidedGeneralFraction,
                     onRequestHint: requestFractionTransferHint,
                     onSubmitTransfer: submitFractionTransferAttempt,
                     onNextItem: nextFractionTransferItem,

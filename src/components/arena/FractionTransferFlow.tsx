@@ -6,27 +6,42 @@ import {
   Compass,
   FlaskConical,
   History,
+  Layers,
   Lightbulb,
   Lock,
   RefreshCw,
 } from 'lucide-react';
 import {
   FractionTransferItemRecord,
+  FractionTransferSkill,
   FractionTransferState,
+  GeneralFractionTransferTrackState,
 } from '../../types/curriculum';
 import {
   FRACTION_TRANSFER_ITEMS,
+  GENERAL_FRACTION_TRANSFER_ITEMS,
+  GUIDED_GENERAL_FRACTION_ITEM,
   GUIDED_UNIT_FRACTION_ITEM,
+  GeneralFractionQuestion,
   UnitFractionQuestion,
   getFractionTransferItemById,
   getFractionTransferSet,
+  getGeneralFractionItemById,
+  getGeneralFractionTransferSet,
+  isGeneralFractionItemId,
+  isUnitFractionItemId,
 } from '../../data/mathModels';
 import { soundEngine } from '../../audio/soundEngine';
 
 export interface FractionTransferHandlers {
   state: FractionTransferState;
+  onSelectTrack: (
+    track: FractionTransferSkill,
+    initialGeneralStage?: GeneralFractionTransferTrackState['stage']
+  ) => void;
   onChangeStage: (stage: FractionTransferState['stage']) => void;
   onSubmitGuided: (choiceIdx: number) => { correct: boolean };
+  onSubmitGuidedGeneral: (choiceIdx: number) => { correct: boolean };
   onRequestHint: () => void;
   onSubmitTransfer: (
     choiceIdx: number
@@ -56,24 +71,51 @@ function describeRecordStatus(rec: FractionTransferItemRecord): string {
   return 'Seen (Practice)';
 }
 
+function isGeneralQuestion(
+  item: UnitFractionQuestion | GeneralFractionQuestion
+): item is GeneralFractionQuestion {
+  return (item as GeneralFractionQuestion).skill === 'general';
+}
+
 export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
   transfer,
   children,
 }) => {
   const { state: ft } = transfer;
-  const setItems = getFractionTransferSet(ft.setIndex);
-  const activeItem =
-    getFractionTransferItemById(ft.activeItemId) ??
-    setItems[ft.currentItemIndex] ??
-    FRACTION_TRANSFER_ITEMS[0];
+  const activeTrack = ft.activeTrack;
+  const isGeneral = activeTrack === 'general';
+  const trackState = isGeneral ? ft.general : ft;
+
+  const setItems = isGeneral
+    ? getGeneralFractionTransferSet(trackState.setIndex)
+    : getFractionTransferSet(trackState.setIndex);
+  const activeItem: UnitFractionQuestion | GeneralFractionQuestion = isGeneral
+    ? getGeneralFractionItemById(trackState.activeItemId) ??
+      setItems[trackState.currentItemIndex] ??
+      GENERAL_FRACTION_TRANSFER_ITEMS[0]
+    : getFractionTransferItemById(trackState.activeItemId) ??
+      setItems[trackState.currentItemIndex] ??
+      FRACTION_TRANSFER_ITEMS[0];
+
   const activeRecord = ft.itemRecords[activeItem.id];
-  const inExhaustedView = ft.setExhausted && ft.practiceItemId === null;
+  const inExhaustedView = trackState.setExhausted && trackState.practiceItemId === null;
   const isPracticeView =
-    !inExhaustedView && (ft.practiceItemId !== null || Boolean(activeRecord?.passedBeyond));
+    !inExhaustedView &&
+    (trackState.practiceItemId !== null || Boolean(activeRecord?.passedBeyond));
+
+  const guidedItem: UnitFractionQuestion | GeneralFractionQuestion = isGeneral
+    ? GUIDED_GENERAL_FRACTION_ITEM
+    : GUIDED_UNIT_FRACTION_ITEM;
 
   const seenPracticeItems = useMemo(() => {
-    const entries: Array<{ item: UnitFractionQuestion; rec: FractionTransferItemRecord }> = [];
+    const entries: Array<{
+      item: UnitFractionQuestion | GeneralFractionQuestion;
+      rec: FractionTransferItemRecord;
+    }> = [];
     for (const [id, rec] of Object.entries(ft.itemRecords)) {
+      if (isGeneral ? !isGeneralFractionItemId(id) : !isUnitFractionItemId(id)) {
+        continue;
+      }
       const used = Boolean(
         rec.passedBeyond ||
           rec.hintUsed ||
@@ -90,7 +132,7 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
       }
     }
     return entries;
-  }, [ft.itemRecords]);
+  }, [ft.itemRecords, isGeneral]);
 
   const [guidedChoice, setGuidedChoice] = useState<number | null>(null);
   const [guidedFeedback, setGuidedFeedback] = useState<{
@@ -111,9 +153,10 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
   const exploreHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const guidedHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const transferHeadingRef = useRef<HTMLHeadingElement | null>(null);
-  const prevStageRef = useRef<FractionTransferState['stage']>(ft.stage);
+  const prevStageRef = useRef<FractionTransferState['stage']>(trackState.stage);
+  const prevTrackRef = useRef<FractionTransferSkill>(activeTrack);
 
-  const viewKey = `${ft.setIndex}:${ft.currentItemIndex}:${inExhaustedView ? 'ex' : 'q'}:${ft.practiceItemId ?? ''}:${ft.activeItemId}`;
+  const viewKey = `${activeTrack}:${trackState.setIndex}:${trackState.currentItemIndex}:${inExhaustedView ? 'ex' : 'q'}:${trackState.practiceItemId ?? ''}:${trackState.activeItemId}`;
   const prevViewKeyRef = useRef<string>(viewKey);
 
   useEffect(() => {
@@ -121,38 +164,58 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
       prevViewKeyRef.current = viewKey;
       setTransferChoice(null);
       setTransferOutcome(null);
-      if (ft.stage === 'transfer') {
+      if (trackState.stage === 'transfer') {
         transferHeadingRef.current?.focus();
       }
     }
-  }, [viewKey, ft.stage]);
+  }, [viewKey, trackState.stage]);
 
   useEffect(() => {
-    if (prevStageRef.current !== ft.stage) {
-      prevStageRef.current = ft.stage;
+    if (prevTrackRef.current !== activeTrack) {
+      prevTrackRef.current = activeTrack;
+      setGuidedChoice(null);
+      setGuidedFeedback(null);
       setTransferChoice(null);
       setTransferOutcome(null);
-      if (ft.stage === 'explore') exploreHeadingRef.current?.focus();
-      else if (ft.stage === 'guided') guidedHeadingRef.current?.focus();
-      else if (ft.stage === 'transfer') transferHeadingRef.current?.focus();
+      if (trackState.stage === 'explore') exploreHeadingRef.current?.focus();
+      else if (trackState.stage === 'guided') guidedHeadingRef.current?.focus();
+      else if (trackState.stage === 'transfer') transferHeadingRef.current?.focus();
     }
-  }, [ft.stage]);
+  }, [activeTrack, trackState.stage]);
+
+  useEffect(() => {
+    if (prevStageRef.current !== trackState.stage) {
+      prevStageRef.current = trackState.stage;
+      setGuidedChoice(null);
+      setGuidedFeedback(null);
+      setTransferChoice(null);
+      setTransferOutcome(null);
+      if (trackState.stage === 'explore') exploreHeadingRef.current?.focus();
+      else if (trackState.stage === 'guided') guidedHeadingRef.current?.focus();
+      else if (trackState.stage === 'transfer') transferHeadingRef.current?.focus();
+    }
+  }, [trackState.stage]);
 
   const handleGuidedSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (guidedChoice === null) return;
-    const { correct } = transfer.onSubmitGuided(guidedChoice);
+    const { correct } = isGeneral
+      ? transfer.onSubmitGuidedGeneral(guidedChoice)
+      : transfer.onSubmitGuided(guidedChoice);
     if (correct) {
       soundEngine.playSuccessChord(1);
       setGuidedFeedback({
         ok: true,
-        msg: `Corrected! ${GUIDED_UNIT_FRACTION_ITEM.successText}`,
+        msg: `Corrected! ${guidedItem.successText}`,
       });
     } else {
       soundEngine.playWrongBuzz();
+      const wrongReason = isGeneralQuestion(guidedItem)
+        ? guidedItem.wrongChoiceExplanations[guidedChoice]
+        : guidedItem.guidanceText;
       setGuidedFeedback({
         ok: false,
-        msg: `Not quite (${GUIDED_UNIT_FRACTION_ITEM.choices[guidedChoice]}). ${GUIDED_UNIT_FRACTION_ITEM.guidanceText}`,
+        msg: `Not quite (${guidedItem.choices[guidedChoice]}). ${wrongReason}`,
       });
     }
   };
@@ -177,23 +240,26 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
       soundEngine.playClick();
       setTransferOutcome({
         kind: outcome,
-        msg: `Assisted Practice Recorded! Because a hint, earlier attempt, or prior review marked this item as used, choose an unseen item or start a fresh set for independent evidence.`,
+        msg: `Assisted Practice Recorded! ${activeItem.successText} Because a hint, earlier attempt, or prior review marked this item or fraction pair as used, independent evidence is not awarded again here.`,
       });
     } else {
       soundEngine.playWrongBuzz();
+      const explanation = isGeneralQuestion(activeItem)
+        ? activeItem.wrongChoiceExplanations[transferChoice]
+        : activeItem.guidanceText;
       setTransferOutcome({
         kind: outcome,
-        msg: `Assisted Practice Recorded: ${activeItem.guidanceText} Load a fresh transfer problem to try an unhinted comparison first.`,
+        msg: `Assisted Practice Recorded: ${explanation} Load a fresh transfer problem to try an unhinted comparison first.`,
       });
     }
   };
 
   const showAdvanceButton = Boolean(
-    ft.practiceItemId !== null ||
+    trackState.practiceItemId !== null ||
       activeRecord?.hintUsed ||
       activeRecord?.firstSubmission !== undefined ||
-      ft.currentItemHinted ||
-      ft.currentItemWrongAttempted ||
+      trackState.currentItemHinted ||
+      trackState.currentItemWrongAttempted ||
       transferOutcome !== null
   );
 
@@ -203,8 +269,50 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* 3-Stage Stepper & Durable Practice/Transfer Status */}
+      {/* Skill Track Selector, 3-Stage Stepper & Per-Skill Evidence Status */}
       <div className="rounded-2xl bg-slate-950/85 border border-cyan-400/25 p-3.5 sm:p-4 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+          <div
+            role="group"
+            aria-label="Fraction comparison skill tracks"
+            className="flex flex-wrap gap-2"
+          >
+            <button
+              type="button"
+              aria-pressed={activeTrack === 'unit'}
+              onClick={() => {
+                soundEngine.playClick();
+                transfer.onSelectTrack('unit');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                activeTrack === 'unit'
+                  ? 'bg-purple-500/25 text-white border-purple-400/55'
+                  : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+              <span>Skill 1: Unit Fractions (1/n)</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={activeTrack === 'general'}
+              onClick={() => {
+                soundEngine.playClick();
+                transfer.onSelectTrack('general');
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
+                activeTrack === 'general'
+                  ? 'bg-emerald-500/20 text-white border-emerald-400/55'
+                  : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>Skill 2: Multi-Part &amp; Equivalence</span>
+            </button>
+          </div>
+        </div>
+
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div
             role="group"
@@ -213,13 +321,13 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
           >
             <button
               type="button"
-              aria-pressed={ft.stage === 'explore'}
+              aria-pressed={trackState.stage === 'explore'}
               onClick={() => {
                 soundEngine.playClick();
                 transfer.onChangeStage('explore');
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
-                ft.stage === 'explore'
+                trackState.stage === 'explore'
                   ? 'bg-cyan-500/25 text-white border-cyan-400/50'
                   : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white'
               }`}
@@ -230,74 +338,90 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
 
             <button
               type="button"
-              aria-pressed={ft.stage === 'guided'}
+              aria-pressed={trackState.stage === 'guided'}
               onClick={() => {
                 soundEngine.playClick();
                 transfer.onChangeStage('guided');
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition ${
-                ft.stage === 'guided'
+                trackState.stage === 'guided'
                   ? 'bg-amber-500/25 text-white border-amber-400/50'
-                  : ft.guidedCorrected
+                  : trackState.guidedCorrected
                     ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35'
                     : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white'
               }`}
             >
-              {ft.guidedCorrected ? (
+              {trackState.guidedCorrected ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
               ) : (
                 <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
               )}
-              <span>2. Guided Comparison</span>
+              <span>
+                {isGeneral ? '2. Guided Multi-Part Comparison' : '2. Guided Comparison'}
+              </span>
             </button>
 
             <button
               type="button"
-              disabled={!ft.guidedCorrected}
-              aria-disabled={!ft.guidedCorrected}
-              aria-pressed={ft.stage === 'transfer'}
+              disabled={!trackState.guidedCorrected}
+              aria-disabled={!trackState.guidedCorrected}
+              aria-pressed={trackState.stage === 'transfer'}
               onClick={() => {
-                if (!ft.guidedCorrected) return;
+                if (!trackState.guidedCorrected) return;
                 soundEngine.playClick();
                 transfer.onChangeStage('transfer');
               }}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition ${
-                !ft.guidedCorrected
+                !trackState.guidedCorrected
                   ? 'bg-slate-900/40 text-slate-500 border-white/10 cursor-not-allowed'
-                  : ft.stage === 'transfer'
+                  : trackState.stage === 'transfer'
                     ? 'bg-purple-500/25 text-white border-purple-400/50 cursor-pointer'
-                    : ft.transferVerified
+                    : trackState.transferVerified
                       ? 'bg-emerald-500/15 text-emerald-200 border-emerald-400/35 cursor-pointer'
                       : 'bg-slate-900/80 text-slate-300 border-white/10 hover:text-white cursor-pointer'
               }`}
             >
-              {ft.transferVerified ? (
+              {trackState.transferVerified ? (
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-              ) : !ft.guidedCorrected ? (
+              ) : !trackState.guidedCorrected ? (
                 <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
               ) : (
                 <ArrowRight className="w-3.5 h-3.5 text-purple-300 shrink-0" />
               )}
-              <span>3. Unaided Transfer</span>
+              <span>
+                {isGeneral ? '3. Multi-Part & Equivalence Transfer' : '3. Unaided Transfer'}
+              </span>
             </button>
           </div>
 
           <div
             role="status"
             aria-live="polite"
-            className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-white/10 text-slate-200"
+            className="text-[11px] font-mono px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-white/10 text-slate-200 flex flex-wrap gap-x-2 gap-y-1"
           >
-            Assisted Practice: <strong className="text-amber-300">{ft.assistedPracticeCount}</strong> •
-            Unaided Transfer:{' '}
-            <strong className={ft.transferVerified ? 'text-emerald-300' : 'text-slate-300'}>
-              {ft.transferVerified ? 'Verified (1/1)' : 'Not yet earned'}
-            </strong>
+            <span>
+              Assisted Practice: <strong className="text-amber-300">{ft.assistedPracticeCount}</strong>
+            </span>
+            <span aria-hidden="true">•</span>
+            <span>
+              Unit-Fraction Unaided Transfer:{' '}
+              <strong className={ft.transferVerified ? 'text-emerald-300' : 'text-slate-300'}>
+                {ft.transferVerified ? 'Verified (1/1)' : 'Not yet earned'}
+              </strong>
+            </span>
+            <span aria-hidden="true">•</span>
+            <span>
+              Multi-Part &amp; Equivalence:{' '}
+              <strong className={ft.general.transferVerified ? 'text-emerald-300' : 'text-slate-300'}>
+                {ft.general.transferVerified ? 'Verified (1/1)' : 'Not yet earned'}
+              </strong>
+            </span>
           </div>
         </div>
       </div>
 
       {/* STAGE 1: Interactive Fraction Lab Exploration */}
-      {ft.stage === 'explore' && (
+      {trackState.stage === 'explore' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <h3
@@ -305,7 +429,9 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               tabIndex={-1}
               className="text-sm font-bold text-cyan-200 focus:outline-none"
             >
-              Stage 1: Explore the Visual Fraction &amp; Decimal Models
+              {isGeneral
+                ? 'Stage 1: Explore Multi-Part Fractions & Equivalence on Equal Wholes'
+                : 'Stage 1: Explore the Visual Fraction & Decimal Models'}
             </h3>
             <button
               type="button"
@@ -315,7 +441,11 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               }}
               className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 border border-amber-400/40 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
             >
-              <span>Continue to Guided Comparison</span>
+              <span>
+                {isGeneral
+                  ? 'Continue to Guided Multi-Part Comparison'
+                  : 'Continue to Guided Comparison'}
+              </span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -323,15 +453,15 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
         </div>
       )}
 
-      {/* STAGE 2: Guided Unit-Fraction Comparison (Interactive lab readouts unmounted) */}
-      {ft.stage === 'guided' && (
+      {/* STAGE 2: Guided Comparison (Interactive lab readouts unmounted) */}
+      {trackState.stage === 'guided' && (
         <form
           onSubmit={handleGuidedSubmit}
           className="rounded-2xl bg-slate-950/90 border border-amber-400/30 p-4 sm:p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-400/30">
-              {GUIDED_UNIT_FRACTION_ITEM.contextBadge}
+              {guidedItem.contextBadge}
             </span>
             <button
               type="button"
@@ -351,15 +481,17 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
             tabIndex={-1}
             className="text-base font-bold text-white focus:outline-none"
           >
-            Stage 2: Guided Unit-Fraction Comparison
+            {isGeneral
+              ? 'Stage 2: Guided Multi-Part Fraction Comparison'
+              : 'Stage 2: Guided Unit-Fraction Comparison'}
           </h3>
 
           <fieldset className="space-y-3">
             <legend className="text-sm text-slate-200 leading-relaxed font-medium">
-              {GUIDED_UNIT_FRACTION_ITEM.prompt}
+              {guidedItem.prompt}
             </legend>
             <div className="grid grid-cols-1 gap-2 pt-1">
-              {GUIDED_UNIT_FRACTION_ITEM.choices.map((choiceText, idx) => {
+              {guidedItem.choices.map((choiceText, idx) => {
                 const selected = guidedChoice === idx;
                 return (
                   <label
@@ -372,7 +504,7 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
                   >
                     <input
                       type="radio"
-                      name="guided-unit-fraction"
+                      name={isGeneral ? 'guided-general-fraction' : 'guided-unit-fraction'}
                       value={idx}
                       checked={selected}
                       onChange={() => setGuidedChoice(idx)}
@@ -394,7 +526,7 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               Check Comparison
             </button>
 
-            {ft.guidedCorrected && (
+            {trackState.guidedCorrected && (
               <button
                 type="button"
                 onClick={() => {
@@ -403,7 +535,9 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
                 }}
                 className="px-4 py-2 rounded-xl bg-purple-500/25 hover:bg-purple-500/35 text-purple-100 border border-purple-400/45 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Continue to Unaided Transfer</span>
+                <span>
+                  {isGeneral ? 'Continue to Multi-Part Transfer' : 'Continue to Unaided Transfer'}
+                </span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
@@ -423,26 +557,28 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
             </div>
           )}
 
-          {!guidedFeedback && ft.guidedCorrected && (
+          {!guidedFeedback && trackState.guidedCorrected && (
             <div
               role="status"
               className="p-3 rounded-xl border bg-emerald-500/15 border-emerald-400/40 text-emerald-100 text-xs font-medium"
             >
-              Guided comparison corrected! Proceed to Stage 3 to demonstrate unaided transfer on a fresh problem.
+              {isGeneral
+                ? 'Guided multi-part comparison corrected! Proceed to Stage 3 to compare non-unit fractions and equivalence independently.'
+                : 'Guided comparison corrected! Proceed to Stage 3 to demonstrate unaided transfer on a fresh problem.'}
             </div>
           )}
         </form>
       )}
 
       {/* STAGE 3A: Set Complete / End-of-Set Boundary View */}
-      {ft.stage === 'transfer' && inExhaustedView && (
+      {trackState.stage === 'transfer' && inExhaustedView && (
         <section
           aria-labelledby="fraction-transfer-set-complete-heading"
           className="rounded-2xl bg-slate-950/90 border border-purple-400/35 p-4 sm:p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/30">
-              Set {ft.setIndex + 1} Complete • 0 Unseen Items Remaining
+              {isGeneral ? 'Multi-Part' : 'Unit-Fraction'} Set {trackState.setIndex + 1} Complete • 0 Unseen Items Remaining
             </span>
             <button
               type="button"
@@ -453,7 +589,9 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10 text-xs flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Guided Comparison</span>
+              <span>
+                {isGeneral ? 'Back to Guided Multi-Part Comparison' : 'Back to Guided Comparison'}
+              </span>
             </button>
           </div>
 
@@ -463,11 +601,11 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
             tabIndex={-1}
             className="text-base font-bold text-white focus:outline-none"
           >
-            Stage 3: Set {ft.setIndex + 1} Complete — No Unseen Items Left
+            Stage 3: Set {trackState.setIndex + 1} Complete — No Unseen Items Left
           </h3>
 
           <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-            Every comparison in Set {ft.setIndex + 1} has been used or hinted, so none of its questions remain eligible for fresh first-attempt evidence. Start a brand-new comparison set with unseen denominators and contexts, or revisit any earlier item strictly for assisted practice.
+            Every comparison in Set {trackState.setIndex + 1} has been used or hinted, so none of its questions remain eligible for fresh first-attempt evidence. Start a brand-new comparison set with unseen fractions and contexts, or revisit any earlier item strictly for assisted practice.
           </p>
 
           <div className="flex flex-wrap items-center gap-2.5">
@@ -483,7 +621,7 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-purple-500 hover:from-cyan-400 hover:to-purple-400 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Start Fresh Transfer Set (Set {ft.setIndex + 2})</span>
+              <span>Start Fresh Transfer Set (Set {trackState.setIndex + 2})</span>
             </button>
           </div>
 
@@ -513,11 +651,30 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               </div>
             </div>
           )}
+
+          {!isGeneral && (
+            <div className="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-emerald-200">
+                Ready for fractions with different numerators and equivalence?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  transfer.onSelectTrack('general', 'guided');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/40 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Continue to Skill 2: Multi-Part &amp; Equivalence</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </section>
       )}
 
       {/* STAGE 3B: Unaided / Practice Transfer Question View */}
-      {ft.stage === 'transfer' && !inExhaustedView && (
+      {trackState.stage === 'transfer' && !inExhaustedView && (
         <form
           onSubmit={handleTransferSubmit}
           className="rounded-2xl bg-slate-950/90 border border-purple-400/35 p-4 sm:p-5 space-y-4"
@@ -530,7 +687,7 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900 text-slate-300 border border-white/10">
                 {isPracticeView
                   ? 'Practice Review (Ineligible for First-Try Evidence)'
-                  : `Set ${ft.setIndex + 1} • Item ${ft.currentItemIndex + 1} of ${setItems.length}`}
+                  : `Set ${trackState.setIndex + 1} • Item ${trackState.currentItemIndex + 1} of ${setItems.length}`}
               </span>
             </div>
             <button
@@ -542,7 +699,9 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10 text-xs flex items-center gap-1 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Back to Guided Comparison</span>
+              <span>
+                {isGeneral ? 'Back to Guided Multi-Part Comparison' : 'Back to Guided Comparison'}
+              </span>
             </button>
           </div>
 
@@ -553,7 +712,9 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
           >
             {isPracticeView
               ? 'Stage 3: Practice Review (Used Item)'
-              : 'Stage 3: Unaided Fraction Transfer'}
+              : isGeneral
+                ? 'Stage 3: Multi-Part & Equivalence Transfer'
+                : 'Stage 3: Unaided Fraction Transfer'}
           </h3>
 
           <fieldset className="space-y-3">
@@ -622,11 +783,11 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>
-                  {ft.practiceItemId !== null
-                    ? ft.setExhausted
+                  {trackState.practiceItemId !== null
+                    ? trackState.setExhausted
                       ? 'Back to Set Summary'
                       : 'Return to Current Transfer Problem'
-                    : ft.transferVerified &&
+                    : trackState.transferVerified &&
                         (transferOutcome?.kind === 'transfer_earned' ||
                           transferOutcome?.kind === 'already_earned')
                       ? 'Practice Another Fresh Item'
@@ -710,6 +871,25 @@ export const FractionTransferFlow: React.FC<FractionTransferFlowProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {!isGeneral && ft.transferVerified && (
+            <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-emerald-200">
+                Unit-Fraction transfer verified! Advance to Skill 2 for multi-part comparisons &amp; equivalence.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  transfer.onSelectTrack('general', 'guided');
+                }}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 border border-emerald-400/40 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Continue to Skill 2: Multi-Part &amp; Equivalence</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
         </form>

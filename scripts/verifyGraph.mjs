@@ -30,9 +30,13 @@ await build({
         describe3DSceneState,
         evaluateQuestCalibration,
         GUIDED_UNIT_FRACTION_ITEM,
+        GUIDED_GENERAL_FRACTION_ITEM,
         FRACTION_TRANSFER_ITEMS,
         FRACTION_TRANSFER_SET_2_ITEMS,
+        GENERAL_FRACTION_TRANSFER_ITEMS,
+        GENERAL_FRACTION_SET_2_ITEMS,
         getFractionTransferSet,
+        getGeneralFractionTransferSet,
         getFractionTransferItemById,
       } from './src/data/mathModels.ts';
       export {
@@ -46,6 +50,7 @@ await build({
         PROGRESS_FT_CURSOR_KEY_PREFIX,
         FRACTION_TOPIC_ID,
         FRACTION_TRANSFER_CLAIM_KEY,
+        GENERAL_FRACTION_TRANSFER_CLAIM_KEY,
         migrateSaveState,
         recordParticipationPure,
         recordQuestStagePure,
@@ -70,8 +75,10 @@ await build({
         getFractionTransferState,
         normalizeFractionTransfer,
         reconcileFractionTransfer,
+        setFractionTransferTrackPure,
         setFractionTransferStagePure,
         submitGuidedUnitFractionPure,
+        submitGuidedGeneralFractionPure,
         requestFractionTransferHintPure,
         submitFractionTransferAttemptPure,
         nextFractionTransferItemPure,
@@ -108,9 +115,13 @@ try {
     describe3DSceneState,
     evaluateQuestCalibration,
     GUIDED_UNIT_FRACTION_ITEM,
+    GUIDED_GENERAL_FRACTION_ITEM,
     FRACTION_TRANSFER_ITEMS,
     FRACTION_TRANSFER_SET_2_ITEMS,
+    GENERAL_FRACTION_TRANSFER_ITEMS,
+    GENERAL_FRACTION_SET_2_ITEMS,
     getFractionTransferSet,
+    getGeneralFractionTransferSet,
     getFractionTransferItemById,
     DEFAULT_SAVE,
     MODE_STORAGE_KEY,
@@ -122,6 +133,7 @@ try {
     PROGRESS_FT_CURSOR_KEY_PREFIX,
     FRACTION_TOPIC_ID,
     FRACTION_TRANSFER_CLAIM_KEY,
+    GENERAL_FRACTION_TRANSFER_CLAIM_KEY,
     migrateSaveState,
     recordParticipationPure,
     recordQuestStagePure,
@@ -146,8 +158,10 @@ try {
     getFractionTransferState,
     normalizeFractionTransfer,
     reconcileFractionTransfer,
+    setFractionTransferTrackPure,
     setFractionTransferStagePure,
     submitGuidedUnitFractionPure,
+    submitGuidedGeneralFractionPure,
     requestFractionTransferHintPure,
     submitFractionTransferAttemptPure,
     nextFractionTransferItemPure,
@@ -1163,6 +1177,172 @@ try {
       ftShardReset.resetEpoch === 1 &&
       ftShardReset.nodeProgress[FRACTION_TOPIC_ID]?.fractionTransfer === undefined,
     'Intentional reset epoch must prevent stale fraction-transfer item/cursor shards from reviving'
+  );
+
+  // 11. Multi-Part & Equivalence Transfer Bank, Skill Separation & Consistent Reconstruction
+  // Exact rational bank verification: 2/3 > 3/5, 3/5 < 2/3, 3/4 = 6/8, plus denominator counterexample 2/5 < 5/8
+  const gtItem = GENERAL_FRACTION_TRANSFER_ITEMS[0];
+  const eqItem = GENERAL_FRACTION_TRANSFER_ITEMS[1];
+  const trapItem = GENERAL_FRACTION_TRANSFER_ITEMS[2];
+  const ltReverseItem = GENERAL_FRACTION_TRANSFER_ITEMS[3];
+  assert(
+    gtItem.leftNum === 2 &&
+      gtItem.leftDen === 3 &&
+      gtItem.rightNum === 3 &&
+      gtItem.rightDen === 5 &&
+      gtItem.exactRelation === '>' &&
+      gtItem.correctIndex === 0 &&
+      eqItem.leftNum === 3 &&
+      eqItem.leftDen === 4 &&
+      eqItem.rightNum === 6 &&
+      eqItem.rightDen === 8 &&
+      eqItem.exactRelation === '=' &&
+      eqItem.correctIndex === 2 &&
+      trapItem.exactRelation === '<' &&
+      trapItem.leftDen < trapItem.rightDen &&
+      ltReverseItem.leftNum === 3 &&
+      ltReverseItem.leftDen === 5 &&
+      ltReverseItem.rightNum === 2 &&
+      ltReverseItem.rightDen === 3 &&
+      ltReverseItem.exactRelation === '<' &&
+      ltReverseItem.correctIndex === 1,
+    'Multi-part item bank must verify 2/3 > 3/5, 3/4 = 6/8, 2/5 < 5/8, and 3/5 < 2/3 with exact rationals'
+  );
+
+  // Unopened prompts/choices never reveal common-denominator rewrites or answers, while wrong explanations do
+  for (const item of [
+    GUIDED_GENERAL_FRACTION_ITEM,
+    ...GENERAL_FRACTION_TRANSFER_ITEMS,
+    ...GENERAL_FRACTION_SET_2_ITEMS,
+    ...getGeneralFractionTransferSet(2),
+  ]) {
+    if (!item.id.startsWith('guided-')) {
+      assert(
+        getFractionTransferItemById(item.id)?.id === item.id,
+        `Lookup failed for general fraction item ${item.id}`
+      );
+    }
+    assert(
+      item.prompt.toLowerCase().includes('identical') &&
+        !item.prompt.includes('10/15') &&
+        !item.prompt.includes('6/8 =') &&
+        item.choices.length === 3 &&
+        item.wrongChoiceExplanations[(item.correctIndex + 1) % 3].includes('/') &&
+        item.wrongChoiceExplanations[(item.correctIndex + 2) % 3].includes('/'),
+      `General item ${item.id} must use equal wholes, non-leaking prompt, and partition explanations`
+    );
+  }
+
+  // Baseline Set 3 generated identity stability + skill separation (unit evidence != multi-part evidence)
+  const unitSet3Start = startNextFractionTransferSetPure(tabStartedSet2);
+  const unitSet3Ft = getFractionTransferState(unitSet3Start.nodeProgress);
+  assert(
+    unitSet3Ft.setIndex === 2 &&
+      unitSet3Ft.activeItemId.startsWith('transfer-gen-s2-i0-') &&
+      unitSet3Ft.transferVerified === false &&
+      unitSet3Ft.general.transferVerified === false,
+    'Advancing unit-fraction flow to Set 3 must preserve stable transfer-gen-s2-i0 identity'
+  );
+  const unitSolvedState = submitFractionTransferAttemptPure(
+    unitSet3Start,
+    getFractionTransferItemById(unitSet3Ft.activeItemId).correctIndex
+  ).state;
+  assert(
+    getFractionTransferState(unitSolvedState.nodeProgress).transferVerified === true &&
+      getFractionTransferState(unitSolvedState.nodeProgress).general.transferVerified === false,
+    'Earning unit-fraction evidence must NOT satisfy multi-part & equivalence evidence'
+  );
+  const reloadedUnitSet3 = resolveInitialLoad(JSON.stringify(unitSolvedState), '');
+  assert(
+    getFractionTransferState(reloadedUnitSet3.state.nodeProgress).activeItemId === unitSet3Ft.activeItemId,
+    'Reloading Unit Set 3 must preserve the generated item ID stably'
+  );
+
+  // Switch to Multi-Part & Equivalence skill: guided wrong -> guided correct -> wrong on 2/3 vs 3/5 -> skips reverse 3/5 vs 2/3 if pair spoiled -> earns on 3/4 = 6/8
+  let genState = setFractionTransferTrackPure(unitSolvedState, 'general', 'guided');
+  const genGuidedWrong = submitGuidedGeneralFractionPure(genState, 0);
+  genState = genGuidedWrong.state;
+  assert(
+    !genGuidedWrong.correct && !getFractionTransferState(genState.nodeProgress).general.guidedCorrected,
+    'Wrong guided multi-part comparison must not unlock Stage 3'
+  );
+  const genGuidedOk = submitGuidedGeneralFractionPure(genState, GUIDED_GENERAL_FRACTION_ITEM.correctIndex);
+  genState = setFractionTransferStagePure(genGuidedOk.state, 'transfer');
+  assert(
+    getFractionTransferState(genState.nodeProgress).general.activeItemId === gtItem.id,
+    'Multi-part Stage 3 must open on 2/3 vs 3/5'
+  );
+
+  // Wrong submission on 2/3 vs 3/5 remains practice forever and spoils the 2/3|3/5 pair family for independent evidence
+  const genWrong0 = submitFractionTransferAttemptPure(genState, 1);
+  genState = genWrong0.state;
+  const genReplay0 = submitFractionTransferAttemptPure(genState, gtItem.correctIndex);
+  genState = genReplay0.state;
+  assert(
+    genWrong0.outcome === 'wrong_practice_recorded' &&
+      genReplay0.outcome === 'assisted_practice_recorded' &&
+      getFractionTransferState(genState.nodeProgress).general.transferVerified === false,
+    'Wrong comparison and replay on 2/3 vs 3/5 must stay practice-only'
+  );
+
+  // Reopen/practice item 0 vs advancing to genuinely different fraction pair (3/4 = 6/8)
+  genState = nextFractionTransferItemPure(genState);
+  assert(
+    getFractionTransferState(genState.nodeProgress).general.activeItemId === eqItem.id,
+    'Next unseen multi-part item must be genuinely different pair (3/4 = 6/8)'
+  );
+  const genEarned = submitFractionTransferAttemptPure(genState, eqItem.correctIndex);
+  genState = genEarned.state;
+  const genAfterEarnFt = getFractionTransferState(genState.nodeProgress);
+  assert(
+    genEarned.outcome === 'transfer_earned' &&
+      genAfterEarnFt.general.transferVerified === true &&
+      genAfterEarnFt.general.evidenceItemId === eqItem.id &&
+      genState.claimedRewards[GENERAL_FRACTION_TRANSFER_CLAIM_KEY] === true &&
+      genState.xp === 0,
+    'First unaided solve of 3/4 = 6/8 must earn Multi-Part evidence once with 0 duplicate XP'
+  );
+
+  // Consistent next-item reconstruction from shared use history when cursor lagged behind itemRecords
+  const historyWithPassed0 = normalizeFractionTransfer(
+    {
+      activeTrack: 'general',
+      trackSeq: 2,
+      itemRecords: {
+        [gtItem.id]: {
+          itemId: gtItem.id,
+          hintUsed: false,
+          firstSubmission: 'wrong',
+          attemptCount: 1,
+          wrongCount: 1,
+          practiceCorrectCount: 0,
+          passedBeyond: true,
+          earnedEvidence: false,
+        },
+      },
+      general: {
+        stage: 'transfer',
+        guidedWrongCount: 0,
+        guidedCorrected: true,
+        setIndex: 0,
+        currentItemIndex: 0,
+        setExhausted: false,
+        practiceSeq: 0,
+        practiceItemId: null,
+        activeItemId: gtItem.id,
+        currentItemHinted: false,
+        currentItemWrongAttempted: false,
+        transferVerified: false,
+        evidenceItemId: null,
+      },
+    },
+    false,
+    false
+  );
+  assert(
+    historyWithPassed0?.general.activeItemId === eqItem.id &&
+      historyWithPassed0?.general.currentItemIndex === 1,
+    'Stale general cursor at index 0 with passedBeyond use history on item 0 must reconstruct next active item index 1'
   );
 
   console.log(
