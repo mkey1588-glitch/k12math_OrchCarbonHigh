@@ -254,6 +254,112 @@ export const FRACTION_TRANSFER_ITEMS: UnitFractionQuestion[] = [
   },
 ];
 
+export const FRACTION_TRANSFER_SET_2_ITEMS: UnitFractionQuestion[] = [
+  {
+    id: 'transfer-solar-mirror-12-2',
+    contextBadge: 'Solar Observatory Mirrors',
+    prompt: 'Two matching circular telescope mirror arcs are polished in sectors: West Sector = 1/12 mirror vs. East Sector = 1/2 mirror. Which sector covers more mirror?',
+    choices: ['1/12 mirror covers more than 1/2 mirror', '1/2 mirror covers more than 1/12 mirror', 'Both sectors cover the exact same area'],
+    correctIndex: 1,
+    guidanceText: 'Splitting a whole mirror into 2 halves gives much larger sectors than splitting the same mirror into 12 narrow slices, so 1/2 > 1/12.',
+    successText: '1/2 > 1/12! Dividing a whole into 2 equal parts keeps each share far larger than dividing into 12.',
+  },
+  {
+    id: 'transfer-botanical-tray-11-15',
+    contextBadge: 'Botanical Seed Trays',
+    prompt: 'Two identical 1-meter seed flats are divided into equal planting lanes: Tray A lane = 1/11 tray vs. Tray B lane = 1/15 tray. Which planting lane is wider?',
+    choices: ['1/11 tray is wider than 1/15 tray', '1/15 tray is wider than 1/11 tray', 'Both planting lanes have the exact same width'],
+    correctIndex: 0,
+    guidanceText: 'Sharing the same tray width across 11 lanes leaves more room per lane than squeezing 15 equal lanes into it, so 1/11 > 1/15.',
+    successText: '1/11 > 1/15! Fewer equal partitions of the same seed tray make every single lane wider.',
+  },
+  {
+    id: 'transfer-acoustic-beam-16-12',
+    contextBadge: 'Acoustic Timber Studio',
+    prompt: 'Two identical 1-meter cedar tone bars are notched into equal resonators: Rack A piece = 1/16 bar vs. Rack B piece = 1/12 bar. Which piece is longer?',
+    choices: ['1/16 bar is longer than 1/12 bar', '1/12 bar is longer than 1/16 bar', 'Both cedar pieces have the exact same length'],
+    correctIndex: 1,
+    guidanceText: 'Cutting a 1-meter bar into 12 equal lengths leaves longer pieces than cutting the same bar into 16 equal lengths, so 1/12 > 1/16.',
+    successText: '1/12 > 1/16! Twelve equal cuts of the whole leave longer pieces than sixteen cuts.',
+  },
+  {
+    id: 'transfer-marine-tank-14-20',
+    contextBadge: 'Marine Research Tanks',
+    prompt: 'Two equal 1-kiloliter reef reservoirs are piped to sampling chambers: Chamber A receives 1/14 kL vs. Chamber B receives 1/20 kL. Which chamber receives more water?',
+    choices: ['1/14 kL holds more than 1/20 kL', '1/20 kL holds more than 1/14 kL', 'Both chambers hold the exact same volume'],
+    correctIndex: 0,
+    guidanceText: 'Dividing 1 kL evenly among 14 chambers sends a bigger portion to each chamber than dividing among 20 chambers, so 1/14 kL > 1/20 kL.',
+    successText: '1/14 kL > 1/20 kL! With numerator 1, the smaller denominator gives the larger volume.',
+  },
+];
+
+const GENERATED_TRANSFER_CONTEXTS = [
+  { badge: 'Glacier Core Samples', noun: '1-meter ice core', unit: 'm', measureAdj: 'longer' },
+  { badge: 'Wind Tunnel Wing Spars', noun: '1-meter test spar', unit: 'm', measureAdj: 'longer' },
+  { badge: 'Telescope Lens Blanks', noun: '1-kilogram optical disk', unit: 'kg', measureAdj: 'heavier' },
+  { badge: 'Artisan Sourdough Loaves', noun: '1-kilogram sourdough loaf', unit: 'kg', measureAdj: 'heavier' },
+  { badge: 'Hydroponic Nutrient Channels', noun: '1-liter nutrient flask', unit: 'L', measureAdj: 'larger' },
+  { badge: 'Ceramic Tile Kilns', noun: '1-meter tile strip', unit: 'm', measureAdj: 'wider' },
+  { badge: 'Suspension Bridge Cables', noun: '1-meter steel strand', unit: 'm', measureAdj: 'longer' },
+  { badge: 'Observatory Dome Sectors', noun: '1-turn dome arc', unit: 'turn', measureAdj: 'wider' },
+  { badge: 'Robotics Torque Gears', noun: '1-kilogram alloy rod', unit: 'kg', measureAdj: 'heavier' },
+  { badge: 'Origami Paper Sheets', noun: '1-meter folio sheet', unit: 'm', measureAdj: 'wider' },
+  { badge: 'Weather Balloon Panels', noun: '1-meter ripstop panel', unit: 'm', measureAdj: 'wider' },
+  { badge: 'Luthier Violin Woods', noun: '1-meter spruce board', unit: 'm', measureAdj: 'longer' },
+] as const;
+
+export function getFractionTransferSet(setIndex: number): UnitFractionQuestion[] {
+  const safeSet = Number.isFinite(setIndex) && setIndex > 0 ? Math.floor(setIndex) : 0;
+  if (safeSet === 0) return FRACTION_TRANSFER_ITEMS;
+  if (safeSet === 1) return FRACTION_TRANSFER_SET_2_ITEMS;
+
+  const items: UnitFractionQuestion[] = [];
+  for (let slotIdx = 0; slotIdx < 4; slotIdx++) {
+    const globalIdx = (safeSet - 2) * 4 + slotIdx;
+    const smallerDen = 8 + globalIdx * 2;
+    const largerDen = smallerDen + 5 + (globalIdx % 3) * 2;
+    const evenTurn = (safeSet + slotIdx) % 2 === 0;
+    const dA = evenTurn ? largerDen : smallerDen;
+    const dB = evenTurn ? smallerDen : largerDen;
+    const correctIndex: 0 | 1 = evenTurn ? 1 : 0;
+    const greaterDen = smallerDen;
+    const lesserDen = largerDen;
+    const tmpl = GENERATED_TRANSFER_CONTEXTS[globalIdx % GENERATED_TRANSFER_CONTEXTS.length];
+    const seriesNum = Math.floor(globalIdx / GENERATED_TRANSFER_CONTEXTS.length) + 1;
+    const contextBadge = seriesNum > 1 ? `${tmpl.badge} • Series ${seriesNum}` : tmpl.badge;
+
+    items.push({
+      id: `transfer-gen-s${safeSet}-i${slotIdx}-${dA}-${dB}`,
+      contextBadge,
+      prompt: `Two identical ${tmpl.noun}s are partitioned equally: Sample A = 1/${dA} ${tmpl.unit} vs. Sample B = 1/${dB} ${tmpl.unit}. Which share is ${tmpl.measureAdj}?`,
+      choices: [
+        `1/${dA} ${tmpl.unit} is ${tmpl.measureAdj} than 1/${dB} ${tmpl.unit}`,
+        `1/${dB} ${tmpl.unit} is ${tmpl.measureAdj} than 1/${dA} ${tmpl.unit}`,
+        `Both equal portions have the exact same size`,
+      ],
+      correctIndex,
+      guidanceText: `Both portions start from the same ${tmpl.noun}. Sharing into ${greaterDen} equal parts leaves a ${tmpl.measureAdj} share than sharing into ${lesserDen} equal parts, so 1/${greaterDen} ${tmpl.unit} > 1/${lesserDen} ${tmpl.unit}.`,
+      successText: `1/${greaterDen} ${tmpl.unit} > 1/${lesserDen} ${tmpl.unit}! Fewer equal divisions of the same whole leave each unit share ${tmpl.measureAdj}.`,
+    });
+  }
+  return items;
+}
+
+export function getFractionTransferItemById(itemId: string): UnitFractionQuestion | null {
+  const staticFound =
+    FRACTION_TRANSFER_ITEMS.find((it) => it.id === itemId) ??
+    FRACTION_TRANSFER_SET_2_ITEMS.find((it) => it.id === itemId);
+  if (staticFound) return staticFound;
+
+  const match = /^transfer-gen-s(\d+)-i([0-3])-\d+-\d+$/.exec(itemId);
+  if (!match) return null;
+  const setIdx = Number(match[1]);
+  const slotIdx = Number(match[2]);
+  if (setIdx < 2) return null;
+  const item = getFractionTransferSet(setIdx)[slotIdx];
+  return item && item.id === itemId ? item : null;
+}
+
 export interface QuestCalibrationFeedback {
   absError: number;
   relativeErrorPct: number | null;

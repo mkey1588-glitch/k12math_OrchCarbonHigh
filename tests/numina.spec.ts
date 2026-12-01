@@ -591,4 +591,250 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
     await page.getByRole('tab', { name: /2\. 2D Animation Lab/i }).click();
     await expect(page.locator('#arena-panel-lab2d')).toContainText('4.65');
   });
+
+  test('P0/P1: 4th-item boundary set exhaustion, practice-vs-evidence after reload & 2nd tab, and Set 2 transfer at 390x844 by keyboard', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const pageA = await context.newPage();
+    await pageA.setViewportSize({ width: 390, height: 844 });
+    await pageA.goto('/?topic=g35-fractions-decimals&step=lab2d');
+
+    const panelA = pageA.locator('#arena-panel-lab2d');
+    await expect(pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).resolves.toBe(true);
+
+    // Stage 1 -> Stage 2 -> solve Guided Comparison (1/4 m > 1/6 m) -> Stage 3 via keyboard
+    const toGuidedBtn = panelA.getByRole('button', { name: 'Continue to Guided Comparison' });
+    await panelA.getByRole('button', { name: '1. Explore Fraction Lab' }).focus();
+    await tabUntilFocused(pageA, toGuidedBtn);
+    await pageA.keyboard.press('Enter');
+
+    const guidedRadio = panelA.locator('input[name="guided-unit-fraction"]').first();
+    await tabUntilFocused(pageA, guidedRadio);
+    await pageA.keyboard.press('Space');
+    const checkGuidedBtn = panelA.getByRole('button', { name: 'Check Comparison' });
+    await tabUntilFocused(pageA, checkGuidedBtn);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA).toContainText('Corrected! 1/4 m > 1/6 m');
+
+    const toTransferBtn = panelA.getByRole('button', { name: 'Continue to Unaided Transfer' });
+    await tabUntilFocused(pageA, toTransferBtn);
+    await pageA.keyboard.press('Enter');
+
+    // Walk all 4 Set 1 items via keyboard: Optional Hint -> Load Fresh Transfer Problem
+    const expectedBadges = [
+      'Mountain Trail Canteens',
+      'Greenhouse Roof Frames',
+      'Cedar Herb Planters',
+      'Pottery Studio Clay Blocks',
+    ];
+    for (let i = 0; i < expectedBadges.length; i++) {
+      await expect(panelA).toContainText(expectedBadges[i]);
+      expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+      const hintBtn = panelA.getByRole('button', { name: /Optional Hint/i });
+      await tabUntilFocused(pageA, hintBtn);
+      await pageA.keyboard.press('Enter');
+      await expect(panelA.getByRole('note')).toContainText('Hint (Assisted Practice)');
+
+      const nextBtn = panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+      await tabUntilFocused(pageA, nextBtn);
+      await pageA.keyboard.press('Enter');
+    }
+
+    // After 4th item, Pottery Studio question & hint disappear cleanly; Set 1 Complete appears
+    await expect(panelA.getByRole('heading', { name: /Stage 3: Set 1 Complete/i })).toBeVisible();
+    await expect(panelA).not.toContainText('Pottery Studio Clay Blocks are sliced');
+    await expect(panelA).not.toContainText('Hint (Assisted Practice):');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Reopen a used/hinted item (Mountain Trail Canteens) via keyboard & verify persistent hint + practice-only eligibility
+    const practiceTrailBtn = panelA.getByRole('button', { name: /Practice: Mountain Trail Canteens/i });
+    await tabUntilFocused(pageA, practiceTrailBtn);
+    await pageA.keyboard.press('Enter');
+
+    await expect(panelA.getByRole('heading', { name: /Stage 3: Practice Review/i })).toBeVisible();
+    await expect(panelA).toContainText('Mountain Trail Canteens');
+    await expect(panelA.getByRole('note')).toContainText('Hint (Assisted Practice)');
+
+    // Reload A and open a second tab B -> both still show recorded hint & practice-only status
+    await pageA.reload();
+    await expect(panelA).toContainText('Mountain Trail Canteens');
+    await expect(panelA.getByRole('note')).toContainText('Hint (Assisted Practice)');
+
+    const pageB = await context.newPage();
+    await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelB = pageB.locator('#arena-panel-lab2d');
+    await expect(panelB).toContainText('Mountain Trail Canteens');
+    await expect(panelB.getByRole('note')).toContainText('Hint (Assisted Practice)');
+
+    // Submitting right answer (1/5 L) on reopened hinted item counts as Assisted Practice, NOT Unaided Transfer
+    const trailRadios = panelA.locator('input[type="radio"]');
+    await panelA.getByRole('heading', { name: /Stage 3: Practice Review/i }).focus();
+    await tabUntilFocused(pageA, trailRadios.first());
+    await pageA.keyboard.press('ArrowDown');
+    await expect(trailRadios.nth(1)).toBeChecked();
+    const submitBtnA = panelA.getByRole('button', { name: 'Submit Transfer Answer' });
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA).toContainText('Assisted Practice Recorded!');
+    await expect(panelA).toContainText('Unaided Transfer: Not yet earned');
+
+    // Return to Set 1 summary and launch Fresh Set 2 via keyboard
+    const backSummaryBtn = panelA.getByRole('button', { name: 'Back to Set Summary' });
+    await tabUntilFocused(pageA, backSummaryBtn);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('heading', { name: /Stage 3: Set 1 Complete/i })).toBeVisible();
+
+    const startSet2Btn = panelA.getByRole('button', { name: /Start Fresh Transfer Set \(Set 2\)/i });
+    await tabUntilFocused(pageA, startSet2Btn);
+    await pageA.keyboard.press('Enter');
+
+    // Genuinely new Set 2 Item 0 (Solar Observatory Mirrors: 1/12 vs 1/2), zero answer/hint leaks
+    await expect(panelA.getByRole('heading', { name: 'Stage 3: Unaided Fraction Transfer' })).toBeVisible();
+    await expect(panelA).toContainText('Solar Observatory Mirrors');
+    await expect(panelA).toContainText('1/12 mirror');
+    await expect(panelA).toContainText('1/2 mirror');
+    expect(await panelA.innerText()).not.toContain('Splitting a whole mirror into 2 halves');
+    expect(await pageA.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    // Wrong first answer on Solar Observatory Mirrors -> nav away & back, reload, check tab B -> still recorded as wrong/practice
+    const solarRadios = panelA.locator('input[type="radio"]');
+    await tabUntilFocused(pageA, solarRadios.first());
+    await pageA.keyboard.press('Space');
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('alert')).toContainText('Assisted Practice Recorded');
+
+    await panelA.getByRole('button', { name: '1. Explore Fraction Lab' }).focus();
+    await pageA.keyboard.press('Enter');
+    await expect(panelA.getByRole('heading', { name: /Stage 1:/i })).toBeVisible();
+    await panelA.getByRole('button', { name: '3. Unaided Transfer' }).click();
+    await expect(panelA.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    await pageA.reload();
+    await expect(panelA).toContainText('Solar Observatory Mirrors');
+    await expect(panelA.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    await pageB.bringToFront();
+    await expect.poll(() => panelB.innerText()).toContain('Solar Observatory Mirrors');
+    await expect(panelB.getByRole('note')).toContainText('Earlier Wrong Attempt Recorded (Practice Only)');
+
+    // Correcting Solar Observatory Mirrors after earlier wrong attempt remains practice-only
+    await pageA.bringToFront();
+    await panelA.getByRole('heading', { name: 'Stage 3: Unaided Fraction Transfer' }).focus();
+    await tabUntilFocused(pageA, panelA.locator('input[type="radio"]').first());
+    await pageA.keyboard.press('ArrowDown');
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+    await expect(panelA).toContainText('Assisted Practice Recorded!');
+    await expect(panelA).toContainText('Unaided Transfer: Not yet earned');
+
+    // Advance by keyboard to fresh Set 2 Item 1 (Botanical Seed Trays: 1/11 vs 1/15) and earn evidence once unhinted
+    const nextFreshBtn = panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    await tabUntilFocused(pageA, nextFreshBtn);
+    await pageA.keyboard.press('Enter');
+
+    await expect(panelA).toContainText('Botanical Seed Trays');
+    await expect(panelA).toContainText('1/11 tray');
+    await expect(panelA).toContainText('1/15 tray');
+    expect(await panelA.innerText()).not.toContain('Sharing the same tray width across 11 lanes');
+
+    await tabUntilFocused(pageA, panelA.locator('input[type="radio"]').first());
+    await pageA.keyboard.press('Space');
+    await tabUntilFocused(pageA, submitBtnA);
+    await pageA.keyboard.press('Enter');
+
+    await expect(panelA.getByRole('status').filter({ hasText: 'Unaided Transfer Evidence Earned!' })).toBeVisible();
+    await expect(panelA).toContainText('Unaided Transfer: Verified (1/1)');
+
+    // Close both tabs and open cold third tab -> evidence and assisted practice persist durably
+    await Promise.all([pageA.close(), pageB.close()]);
+    const pageC = await context.newPage();
+    await pageC.setViewportSize({ width: 390, height: 844 });
+    await pageC.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelC = pageC.locator('#arena-panel-lab2d');
+    await expect(panelC).toContainText('Botanical Seed Trays');
+    await expect(panelC).toContainText('Unaided Transfer: Verified (1/1)');
+    expect(await pageC.evaluate(() => document.documentElement.scrollWidth <= 390)).toBe(true);
+
+    await context.close();
+  });
+
+  test('P1: two-tab advancement around 4th item converges on cold reopen, blocks stale regression & honors reset', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext();
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+
+    await pageA.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelA = pageA.locator('#arena-panel-lab2d');
+
+    // Bring Tab A to Set 1 Item 4 (Pottery Studio Clay Blocks) with hint open
+    await panelA.getByRole('button', { name: 'Continue to Guided Comparison' }).click();
+    await panelA.locator('input[name="guided-unit-fraction"]').first().check();
+    await panelA.getByRole('button', { name: 'Check Comparison' }).click();
+    await panelA.getByRole('button', { name: 'Continue to Unaided Transfer' }).click();
+    for (let i = 0; i < 3; i++) {
+      await panelA.getByRole('button', { name: /Optional Hint/i }).click();
+      await panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' }).click();
+    }
+    await expect(panelA).toContainText('Pottery Studio Clay Blocks');
+    await panelA.getByRole('button', { name: /Optional Hint/i }).click();
+    await expect(panelA.getByRole('note')).toContainText('Hint (Assisted Practice)');
+
+    // Open Tab B in the same state (at Pottery Studio item 4)
+    await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelB = pageB.locator('#arena-panel-lab2d');
+    await expect(panelB).toContainText('Pottery Studio Clay Blocks');
+
+    // Concurrent advance past 4th item across both tabs, then immediate close -> cold Tab C converges to Set 1 Complete
+    const nextBtnA = panelA.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    const nextBtnB = panelB.getByRole('button', { name: 'Load Fresh Transfer Problem' });
+    await Promise.all([
+      nextBtnA.evaluate((el) => (el as HTMLButtonElement).click()),
+      nextBtnB.evaluate((el) => (el as HTMLButtonElement).click()),
+    ]);
+    await Promise.all([pageA.close(), pageB.close()]);
+
+    const pageC = await context.newPage();
+    await pageC.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelC = pageC.locator('#arena-panel-lab2d');
+    await expect(panelC.getByRole('heading', { name: /Stage 3: Set 1 Complete/i })).toBeVisible();
+    await expect(panelC).not.toContainText('Hint (Assisted Practice):');
+
+    // Open stale Tab D on Set 1 Complete while Tab C starts Set 2 -> stale Tab D cannot revert Set 2 back to Set 1
+    const pageD = await context.newPage();
+    await pageD.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelD = pageD.locator('#arena-panel-lab2d');
+    await expect(panelD.getByRole('heading', { name: /Stage 3: Set 1 Complete/i })).toBeVisible();
+
+    await panelC.getByRole('button', { name: /Start Fresh Transfer Set/i }).click();
+    await expect(panelC).toContainText('Solar Observatory Mirrors');
+
+    // Stale Tab D switches stages -> once synced/reloaded, learner stays cleanly on Solar Observatory Mirrors (Set 2)
+    await pageD.getByRole('button', { name: '1. Explore Fraction Lab' }).click();
+    await pageD.getByRole('button', { name: '3. Unaided Transfer' }).click();
+    await expect(panelD).toContainText('Solar Observatory Mirrors');
+
+    await pageC.reload();
+    await expect(panelC).toContainText('Solar Observatory Mirrors');
+
+    // Intentional reset in Tab C while Tab D is stale -> close both -> cold Tab E starts clean at Stage 1
+    await pageC.getByRole('button', { name: 'Reset learning progress' }).click();
+    await pageC.getByRole('button', { name: 'Confirm reset learning progress' }).click();
+    await expect.poll(() => panelC.innerText()).toContain('Stage 1:');
+    await Promise.all([pageC.close(), pageD.close()]);
+
+    const pageE = await context.newPage();
+    await pageE.goto('/?topic=g35-fractions-decimals&step=lab2d');
+    const panelE = pageE.locator('#arena-panel-lab2d');
+    await expect(panelE.getByRole('heading', { name: /Stage 1:/i })).toBeVisible();
+    await expect(panelE.getByRole('button', { name: /3\. Unaided Transfer/i })).toHaveAttribute('aria-disabled', 'true');
+    await expect(panelE).toContainText('Assisted Practice: 0');
+    await expect(panelE).toContainText('Unaided Transfer: Not yet earned');
+
+    await context.close();
+  });
 });

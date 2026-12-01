@@ -187,14 +187,33 @@ export interface ChallengeQuestion {
   explanation: string;
 }
 
+export interface FractionTransferItemRecord {
+  itemId: string;
+  hintUsed: boolean;
+  firstSubmission?: 'correct_unaided' | 'correct_assisted' | 'wrong';
+  attemptCount: number;
+  wrongCount: number;
+  practiceCorrectCount: number;
+  passedBeyond: boolean;
+  earnedEvidence: boolean;
+}
+
 export interface FractionTransferState {
   stage: 'explore' | 'guided' | 'transfer';
   assistedPracticeCount: number;
+  guidedWrongCount: number;
   guidedCorrected: boolean;
+  setIndex: number;
   currentItemIndex: number;
+  setExhausted: boolean;
+  practiceSeq: number;
+  practiceItemId: string | null;
+  activeItemId: string;
   currentItemHinted: boolean;
   currentItemWrongAttempted: boolean;
   transferVerified: boolean;
+  evidenceItemId: string | null;
+  itemRecords: Record<string, FractionTransferItemRecord>;
 }
 
 export interface NodeProgress {

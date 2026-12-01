@@ -31,6 +31,9 @@ await build({
         evaluateQuestCalibration,
         GUIDED_UNIT_FRACTION_ITEM,
         FRACTION_TRANSFER_ITEMS,
+        FRACTION_TRANSFER_SET_2_ITEMS,
+        getFractionTransferSet,
+        getFractionTransferItemById,
       } from './src/data/mathModels.ts';
       export {
         DEFAULT_SAVE,
@@ -39,6 +42,8 @@ await build({
         RESET_EPOCH_STORAGE_KEY,
         PROGRESS_CLAIM_KEY_PREFIX,
         PROGRESS_NODE_KEY_PREFIX,
+        PROGRESS_FT_ITEM_KEY_PREFIX,
+        PROGRESS_FT_CURSOR_KEY_PREFIX,
         FRACTION_TOPIC_ID,
         FRACTION_TRANSFER_CLAIM_KEY,
         migrateSaveState,
@@ -63,11 +68,15 @@ await build({
         createResetDurableProgress,
         applyDurableProgressToState,
         getFractionTransferState,
+        normalizeFractionTransfer,
+        reconcileFractionTransfer,
         setFractionTransferStagePure,
         submitGuidedUnitFractionPure,
         requestFractionTransferHintPure,
         submitFractionTransferAttemptPure,
         nextFractionTransferItemPure,
+        startNextFractionTransferSetPure,
+        openFractionTransferPracticeItemPure,
       } from './src/state/useGameStore.ts';
     `,
     resolveDir: repoRoot,
@@ -100,12 +109,17 @@ try {
     evaluateQuestCalibration,
     GUIDED_UNIT_FRACTION_ITEM,
     FRACTION_TRANSFER_ITEMS,
+    FRACTION_TRANSFER_SET_2_ITEMS,
+    getFractionTransferSet,
+    getFractionTransferItemById,
     DEFAULT_SAVE,
     MODE_STORAGE_KEY,
     PROGRESS_STORAGE_KEY,
     RESET_EPOCH_STORAGE_KEY,
     PROGRESS_CLAIM_KEY_PREFIX,
     PROGRESS_NODE_KEY_PREFIX,
+    PROGRESS_FT_ITEM_KEY_PREFIX,
+    PROGRESS_FT_CURSOR_KEY_PREFIX,
     FRACTION_TOPIC_ID,
     FRACTION_TRANSFER_CLAIM_KEY,
     migrateSaveState,
@@ -130,11 +144,15 @@ try {
     createResetDurableProgress,
     applyDurableProgressToState,
     getFractionTransferState,
+    normalizeFractionTransfer,
+    reconcileFractionTransfer,
     setFractionTransferStagePure,
     submitGuidedUnitFractionPure,
     requestFractionTransferHintPure,
     submitFractionTransferAttemptPure,
     nextFractionTransferItemPure,
+    startNextFractionTransferSetPure,
+    openFractionTransferPracticeItemPure,
   } = mod;
 
   const errors = [];
@@ -921,6 +939,230 @@ try {
     repeatEarn.outcome === 'already_earned' &&
       getFractionTransferState(repeatEarn.state.nodeProgress).transferVerified === true,
     'Transfer evidence must remain idempotent once earned'
+  );
+
+  // 10. Multi-Set Item Identity, Set Exhaustion, Immutable Practice vs. Evidence & Cross-Tab Convergence
+  // Verify Set 1, Set 2, and generated Sets 3 & 4 have distinct IDs and never collide with guided {4, 6}
+  const seenItemIds = new Set();
+  for (let sIdx = 0; sIdx < 4; sIdx++) {
+    const sItems = getFractionTransferSet(sIdx);
+    assert(sItems.length === 4, `Transfer set ${sIdx} must contain 4 items`);
+    for (const item of sItems) {
+      assert(!seenItemIds.has(item.id), `Duplicate transfer item id detected: ${item.id}`);
+      seenItemIds.add(item.id);
+      assert(
+        getFractionTransferItemById(item.id)?.id === item.id,
+        `Lookup failed for transfer item id ${item.id}`
+      );
+      assert(
+        !/\b1\/4\b|\b1\/6\b/.test(item.prompt),
+        `Transfer item ${item.id} must not reuse guided denominators 1/4 or 1/6`
+      );
+    }
+  }
+
+  // Exact reproduction of the former production bug: Hint + Next on all 4 Set 1 items must exhaust Set 1 cleanly (never wrap/stick on index 3)
+  let flowState = submitGuidedUnitFractionPure(
+    setFractionTransferStagePure(migrateSaveState(DEFAULT_SAVE), 'guided'),
+    GUIDED_UNIT_FRACTION_ITEM.correctIndex
+  ).state;
+  flowState = setFractionTransferStagePure(flowState, 'transfer');
+
+  for (let i = 0; i < 4; i++) {
+    flowState = requestFractionTransferHintPure(flowState);
+    flowState = nextFractionTransferItemPure(flowState);
+  }
+  const exhaustedFt = getFractionTransferState(flowState.nodeProgress);
+  assert(
+    exhaustedFt.setExhausted === true &&
+      exhaustedFt.setIndex === 0 &&
+      exhaustedFt.currentItemHinted === false &&
+      exhaustedFt.assistedPracticeCount === 4 &&
+      FRACTION_TRANSFER_ITEMS.every((it) => exhaustedFt.itemRecords[it.id]?.hintUsed === true && exhaustedFt.itemRecords[it.id]?.passedBeyond === true),
+    `After 4 hinted items, Set 1 must become setExhausted=true with 4 immutable hint records (got setExhausted=${exhaustedFt.setExhausted}, idx=${exhaustedFt.currentItemIndex})`
+  );
+
+  // Reopening a hinted/passed item stays practice-only and retains hintUsed across practice & return
+  flowState = openFractionTransferPracticeItemPure(flowState, FRACTION_TRANSFER_ITEMS[0].id);
+  const practiceOpenFt = getFractionTransferState(flowState.nodeProgress);
+  assert(
+    practiceOpenFt.practiceItemId === FRACTION_TRANSFER_ITEMS[0].id &&
+      practiceOpenFt.currentItemHinted === true &&
+      practiceOpenFt.itemRecords[FRACTION_TRANSFER_ITEMS[0].id]?.hintUsed === true,
+    'Reopening Mountain Trail Canteens for practice must retain hintUsed=true'
+  );
+  const practiceSubmit = submitFractionTransferAttemptPure(
+    flowState,
+    FRACTION_TRANSFER_ITEMS[0].correctIndex
+  );
+  flowState = practiceSubmit.state;
+  assert(
+    practiceSubmit.outcome === 'assisted_practice_recorded' &&
+      getFractionTransferState(flowState.nodeProgress).transferVerified === false,
+    'Correctly solving a reopened hinted item must remain assisted_practice_recorded without earning evidence'
+  );
+
+  // Return to exhausted summary, then start Set 2 cleanly
+  flowState = nextFractionTransferItemPure(flowState);
+  assert(
+    getFractionTransferState(flowState.nodeProgress).practiceItemId === null &&
+      getFractionTransferState(flowState.nodeProgress).setExhausted === true,
+    'Advancing from practice mode on exhausted set must return cleanly to exhausted summary'
+  );
+  flowState = startNextFractionTransferSetPure(flowState);
+  const set2StartFt = getFractionTransferState(flowState.nodeProgress);
+  assert(
+    set2StartFt.setIndex === 1 &&
+      set2StartFt.currentItemIndex === 0 &&
+      set2StartFt.setExhausted === false &&
+      set2StartFt.activeItemId === FRACTION_TRANSFER_SET_2_ITEMS[0].id &&
+      set2StartFt.currentItemHinted === false &&
+      set2StartFt.transferVerified === false,
+    'Start Fresh Transfer Set must open Set 2 Item 0 (Solar Observatory Mirrors) cleanly'
+  );
+
+  // Wrong attempt on Set 2 Item 0 stays permanently recorded as firstSubmission='wrong' and ineligible on retry
+  const set2Wrong = submitFractionTransferAttemptPure(
+    flowState,
+    (FRACTION_TRANSFER_SET_2_ITEMS[0].correctIndex + 1) % 3
+  );
+  flowState = set2Wrong.state;
+  assert(
+    set2Wrong.outcome === 'wrong_practice_recorded' &&
+      getFractionTransferState(flowState.nodeProgress).itemRecords[FRACTION_TRANSFER_SET_2_ITEMS[0].id]?.firstSubmission === 'wrong',
+    'Wrong attempt on Set 2 Item 0 must record firstSubmission=wrong'
+  );
+  const set2Retry = submitFractionTransferAttemptPure(
+    flowState,
+    FRACTION_TRANSFER_SET_2_ITEMS[0].correctIndex
+  );
+  flowState = set2Retry.state;
+  assert(
+    set2Retry.outcome === 'assisted_practice_recorded' &&
+      getFractionTransferState(flowState.nodeProgress).transferVerified === false,
+    'Retry after wrong answer on Set 2 Item 0 must remain assisted_practice_recorded'
+  );
+
+  // Fresh Set 2 Item 1 earns transferVerified once
+  flowState = nextFractionTransferItemPure(flowState);
+  const set2Item1Pass = submitFractionTransferAttemptPure(
+    flowState,
+    FRACTION_TRANSFER_SET_2_ITEMS[1].correctIndex
+  );
+  assert(
+    set2Item1Pass.outcome === 'transfer_earned' &&
+      getFractionTransferState(set2Item1Pass.state.nodeProgress).transferVerified === true &&
+      getFractionTransferState(set2Item1Pass.state.nodeProgress).evidenceItemId === FRACTION_TRANSFER_SET_2_ITEMS[1].id &&
+      set2Item1Pass.state.xp === 0,
+    'First unhinted solve on Set 2 Item 1 must earn transferVerified=true with 0 XP side-effects'
+  );
+
+  // Legacy 975db4d save migration preserves itemRecords & prior passedBeyond items safely
+  const migratedLegacyTransfer = normalizeFractionTransfer(
+    {
+      stage: 'transfer',
+      assistedPracticeCount: 3,
+      guidedCorrected: true,
+      currentItemIndex: 3,
+      currentItemHinted: true,
+      currentItemWrongAttempted: false,
+      transferVerified: false,
+    },
+    false
+  );
+  assert(
+    migratedLegacyTransfer !== undefined &&
+      migratedLegacyTransfer.setIndex === 0 &&
+      migratedLegacyTransfer.currentItemIndex === 3 &&
+      migratedLegacyTransfer.activeItemId === FRACTION_TRANSFER_ITEMS[3].id &&
+      migratedLegacyTransfer.itemRecords[FRACTION_TRANSFER_ITEMS[0].id]?.passedBeyond === true &&
+      migratedLegacyTransfer.itemRecords[FRACTION_TRANSFER_ITEMS[3].id]?.hintUsed === true &&
+      migratedLegacyTransfer.assistedPracticeCount >= 3,
+    'Migrating 975db4d fractionTransfer save must preserve assisted count and populate itemRecords'
+  );
+
+  // Commutative two-tab reconciliation at the 4th-item boundary & shard cold-reload reconstruction
+  const tabAtItem3Hint = requestFractionTransferHintPure(
+    nextFractionTransferItemPure(
+      nextFractionTransferItemPure(
+        nextFractionTransferItemPure(
+          setFractionTransferStagePure(
+            submitGuidedUnitFractionPure(
+              setFractionTransferStagePure(migrateSaveState(DEFAULT_SAVE), 'guided'),
+              GUIDED_UNIT_FRACTION_ITEM.correctIndex
+            ).state,
+            'transfer'
+          )
+        )
+      )
+    )
+  );
+  const tabAdvancedPast3 = nextFractionTransferItemPure(tabAtItem3Hint);
+  const tabStartedSet2 = startNextFractionTransferSetPure(tabAdvancedPast3);
+
+  const ft3 = getFractionTransferState(tabAtItem3Hint.nodeProgress);
+  const ftEx = getFractionTransferState(tabAdvancedPast3.nodeProgress);
+  const ftS2 = getFractionTransferState(tabStartedSet2.nodeProgress);
+
+  const convExAB = reconcileFractionTransfer(ft3, ftEx);
+  const convExBA = reconcileFractionTransfer(ftEx, ft3);
+  assert(
+    convExAB?.setExhausted === true &&
+      convExBA?.setExhausted === true &&
+      JSON.stringify(convExAB) === JSON.stringify(convExBA),
+    'Two-tab reconciliation between item-3-hinted and item-3-exhausted must be commutative and converge to setExhausted=true'
+  );
+
+  const convS2AB = reconcileFractionTransfer(ft3, ftS2);
+  const convS2BA = reconcileFractionTransfer(ftS2, ft3);
+  assert(
+    convS2AB?.setIndex === 1 &&
+      convS2AB?.currentItemIndex === 0 &&
+      convS2AB?.setExhausted === false &&
+      convS2AB?.itemRecords[FRACTION_TRANSFER_ITEMS[3].id]?.hintUsed === true &&
+      JSON.stringify(convS2AB) === JSON.stringify(convS2BA),
+    'Stale tab at item 3 must not pull learner back from Set 2 Item 0, while preserving item 3 hintUsed'
+  );
+
+  // Per-item + per-tab cursor shards reconstruct concurrent writes + honor reset epoch
+  const ftShardReconstructed = reconcileDurableProgressFromKeyMap({
+    [`${PROGRESS_FT_ITEM_KEY_PREFIX}${FRACTION_TRANSFER_ITEMS[3].id}`]: JSON.stringify({
+      resetEpoch: 0,
+      record: ft3.itemRecords[FRACTION_TRANSFER_ITEMS[3].id],
+    }),
+    [`${PROGRESS_FT_CURSOR_KEY_PREFIX}tabA`]: JSON.stringify({
+      resetEpoch: 0,
+      cursor: ft3,
+    }),
+    [`${PROGRESS_FT_CURSOR_KEY_PREFIX}tabB`]: JSON.stringify({
+      resetEpoch: 0,
+      cursor: ftEx,
+    }),
+  });
+  assert(
+    ftShardReconstructed !== null &&
+      ftShardReconstructed.nodeProgress[FRACTION_TOPIC_ID]?.fractionTransfer?.setExhausted === true &&
+      ftShardReconstructed.nodeProgress[FRACTION_TOPIC_ID]?.fractionTransfer?.itemRecords[FRACTION_TRANSFER_ITEMS[3].id]?.hintUsed === true,
+    'Sharded fraction-transfer cold-reload reconstruction must converge concurrent tabs to setExhausted=true with item 3 hint intact'
+  );
+
+  const ftShardReset = reconcileDurableProgressFromKeyMap({
+    [RESET_EPOCH_STORAGE_KEY]: JSON.stringify({ resetEpoch: 1, nonce: 1 }),
+    [PROGRESS_STORAGE_KEY]: serializeDurableProgressStorage(createResetDurableProgress(0)),
+    [`${PROGRESS_FT_ITEM_KEY_PREFIX}${FRACTION_TRANSFER_ITEMS[3].id}`]: JSON.stringify({
+      resetEpoch: 0,
+      record: ft3.itemRecords[FRACTION_TRANSFER_ITEMS[3].id],
+    }),
+    [`${PROGRESS_FT_CURSOR_KEY_PREFIX}staleTab`]: JSON.stringify({
+      resetEpoch: 0,
+      cursor: ftS2,
+    }),
+  });
+  assert(
+    ftShardReset !== null &&
+      ftShardReset.resetEpoch === 1 &&
+      ftShardReset.nodeProgress[FRACTION_TOPIC_ID]?.fractionTransfer === undefined,
+    'Intentional reset epoch must prevent stale fraction-transfer item/cursor shards from reviving'
   );
 
   console.log(

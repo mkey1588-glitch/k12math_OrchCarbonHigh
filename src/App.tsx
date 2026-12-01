@@ -32,6 +32,8 @@ export function App() {
     requestFractionTransferHint,
     submitFractionTransferAttempt,
     nextFractionTransferItem,
+    startNextFractionTransferSet,
+    openFractionTransferPracticeItem,
     updateSession,
     toggleExplorerMode,
     applyUrlNavigation,
@@ -313,6 +315,8 @@ export function App() {
                     onRequestHint: requestFractionTransferHint,
                     onSubmitTransfer: submitFractionTransferAttempt,
                     onNextItem: nextFractionTransferItem,
+                    onStartNextSet: startNextFractionTransferSet,
+                    onOpenPracticeItem: openFractionTransferPracticeItem,
                   }
                 : undefined
             }
