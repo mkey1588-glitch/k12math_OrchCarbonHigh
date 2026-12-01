@@ -36,6 +36,47 @@ async function tabUntilFocused(page: Page, target: Locator, maxTabs = 65) {
   await expect(target).toBeFocused();
 }
 
+const INITIAL_LAB_BUTTON_RE = /^Record Lab Exploration \(\+15 XP\)$/i;
+const RECORDED_LAB_BUTTON_RE = /^Lab Exploration Recorded \(\+15 XP\)$/i;
+const ANY_LAB_ACTION_BUTTON_RE =
+  /^(?:Record Lab Exploration|Lab Exploration Recorded) \(\+15 XP\)$/i;
+
+function getInitialLabButton(page: Page): Locator {
+  return page.locator('#arena-panel-lab2d').getByRole('button', { name: INITIAL_LAB_BUTTON_RE });
+}
+
+function getRecordedLabButton(page: Page): Locator {
+  return page.locator('#arena-panel-lab2d').getByRole('button', { name: RECORDED_LAB_BUTTON_RE });
+}
+
+function getLabActionButton(page: Page): Locator {
+  return page
+    .locator('#arena-panel-lab2d')
+    .getByRole('button', { name: ANY_LAB_ACTION_BUTTON_RE });
+}
+
+async function confirmBothInitialLabControlsReady(pageA: Page, pageB: Page): Promise<void> {
+  await Promise.all([
+    expect(getInitialLabButton(pageA)).toBeVisible({ timeout: 10_000 }),
+    expect(getInitialLabButton(pageB)).toBeVisible({ timeout: 10_000 }),
+    expect(getInitialLabButton(pageA)).toBeEnabled({ timeout: 10_000 }),
+    expect(getInitialLabButton(pageB)).toBeEnabled({ timeout: 10_000 }),
+  ]);
+  expect(await getHudXp(pageA)).toBe(0);
+  expect(await getHudXp(pageB)).toBe(0);
+}
+
+async function expectLabTerminalState(
+  page: Page,
+  expectedXp: number,
+  timeout = 5_000
+): Promise<void> {
+  await expect(async () => {
+    await expect(getRecordedLabButton(page)).toBeVisible({ timeout: 1_000 });
+    expect(await getHudXp(page)).toBe(expectedXp);
+  }).toPass({ timeout });
+}
+
 test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation & Fraction Transfer', () => {
   test('P0: two different lab awards reconcile to 30 XP in both write orders (A->B and B->A)', async ({
     browser,
@@ -82,8 +123,8 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
   test('P1: simultaneous durable writes, immediate tab shutdown, cold reload & StorageEvent fallback without BroadcastChannel', async ({
     browser,
   }) => {
-    // 1. Simultaneous distinct lab awards across two tabs -> close both -> cold third tab preserves 30 XP
-    {
+    // 1. Simultaneous distinct lab awards across two tabs (first action from either tab) -> close both -> cold third tab preserves 30 XP
+    for (const firstTab of ['A', 'B'] as const) {
       const context = await browser.newContext();
       const pageA = await context.newPage();
       const pageB = await context.newPage();
@@ -91,27 +132,30 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
       await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
       await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
 
-      const btnA = pageA.getByRole('button', { name: /Record Lab Exploration/i });
-      const btnB = pageB.getByRole('button', { name: /Record Lab Exploration/i });
-      await expect(btnA).toBeVisible();
-      await expect(btnB).toBeVisible();
+      await confirmBothInitialLabControlsReady(pageA, pageB);
 
-      await Promise.all([btnA.click(), btnB.click()]);
+      const [firstPage, secondPage] = firstTab === 'A' ? [pageA, pageB] : [pageB, pageA];
+      await Promise.all([
+        getInitialLabButton(firstPage).click({ timeout: 5_000 }),
+        getInitialLabButton(secondPage).click({ timeout: 5_000 }),
+      ]);
+      await Promise.all([
+        expect(getRecordedLabButton(firstPage)).toBeVisible({ timeout: 5_000 }),
+        expect(getRecordedLabButton(secondPage)).toBeVisible({ timeout: 5_000 }),
+      ]);
       await Promise.all([pageA.close(), pageB.close()]);
 
       const pageC = await context.newPage();
       await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
-      expect(await getHudXp(pageC)).toBe(30);
-      await expect(pageC.getByRole('button', { name: /Lab Exploration Recorded/i })).toBeVisible();
+      await expectLabTerminalState(pageC, 30);
 
       await pageC.goto('/?topic=g35-fractions-decimals&step=lab2d');
-      expect(await getHudXp(pageC)).toBe(30);
-      await expect(pageC.getByRole('button', { name: /Lab Exploration Recorded/i })).toBeVisible();
+      await expectLabTerminalState(pageC, 30);
       await context.close();
     }
 
-    // 2. Simultaneous same-lab award across two tabs -> close both -> cold third tab preserves 15 XP
-    {
+    // 2. Simultaneous same-lab award across two tabs (first action from either tab) -> allow synchronized terminal state -> close both -> cold third tab preserves 15 XP
+    for (const firstTab of ['A', 'B'] as const) {
       const context = await browser.newContext();
       const pageA = await context.newPage();
       const pageB = await context.newPage();
@@ -119,14 +163,22 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
       await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
       await pageB.goto('/?topic=k2-counting-place-value&step=lab2d');
 
-      const btnA = pageA.getByRole('button', { name: /Record Lab Exploration/i });
-      const btnB = pageB.getByRole('button', { name: /Record Lab Exploration/i });
-      await Promise.all([btnA.click(), btnB.click()]);
+      await confirmBothInitialLabControlsReady(pageA, pageB);
+
+      const [firstPage, secondPage] = firstTab === 'A' ? [pageA, pageB] : [pageB, pageA];
+      await Promise.all([
+        getLabActionButton(firstPage).click({ timeout: 5_000 }),
+        getLabActionButton(secondPage).click({ timeout: 5_000 }),
+      ]);
+      await Promise.all([
+        expectLabTerminalState(firstPage, 15),
+        expectLabTerminalState(secondPage, 15),
+      ]);
       await Promise.all([pageA.close(), pageB.close()]);
 
       const pageC = await context.newPage();
       await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
-      expect(await getHudXp(pageC)).toBe(15);
+      await expectLabTerminalState(pageC, 15);
       await context.close();
     }
 
@@ -139,20 +191,28 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
       await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
       await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
 
-      await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
-      await expect.poll(() => getHudXp(pageB)).toBe(15);
+      await confirmBothInitialLabControlsReady(pageA, pageB);
+
+      await getInitialLabButton(pageA).click({ timeout: 5_000 });
+      await expectLabTerminalState(pageA, 15);
+      await expect.poll(() => getHudXp(pageB), { timeout: 5_000 }).toBe(15);
 
       await pageA.getByRole('button', { name: 'Reset learning progress' }).click();
       await pageA.getByRole('button', { name: 'Confirm reset learning progress' }).click();
-      await expect.poll(() => getHudXp(pageA)).toBe(0);
+      await expect(async () => {
+        await expect(getInitialLabButton(pageA)).toBeVisible({ timeout: 1_000 });
+        expect(await getHudXp(pageA)).toBe(0);
+      }).toPass({ timeout: 5_000 });
 
       // Stale tab B closes right alongside A
       await Promise.all([pageA.close(), pageB.close()]);
 
       const pageC = await context.newPage();
       await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
-      expect(await getHudXp(pageC)).toBe(0);
-      await expect(pageC.getByRole('button', { name: /Record Lab Exploration/i })).toBeVisible();
+      await expect(async () => {
+        await expect(getInitialLabButton(pageC)).toBeVisible({ timeout: 1_000 });
+        expect(await getHudXp(pageC)).toBe(0);
+      }).toPass({ timeout: 5_000 });
       await context.close();
     }
 
@@ -172,23 +232,27 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
       await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
       await pageB.goto('/?topic=g35-fractions-decimals&step=lab2d');
 
+      await confirmBothInitialLabControlsReady(pageA, pageB);
+
       // Lab award propagates via StorageEvent
-      await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
-      await expect.poll(() => getHudXp(pageB)).toBe(15);
+      await getInitialLabButton(pageA).click({ timeout: 5_000 });
+      await expectLabTerminalState(pageA, 15);
+      await expect.poll(() => getHudXp(pageB), { timeout: 5_000 }).toBe(15);
 
       // Second lab award propagates back via StorageEvent
-      await pageB.getByRole('button', { name: /Record Lab Exploration/i }).click();
-      await expect.poll(() => getHudXp(pageA)).toBe(30);
+      await getInitialLabButton(pageB).click({ timeout: 5_000 });
+      await expectLabTerminalState(pageB, 30);
+      await expect.poll(() => getHudXp(pageA), { timeout: 5_000 }).toBe(30);
 
       // Campaign switch propagates via StorageEvent and closes locked Fractions in B
       await pageA.locator('button[aria-label^="Mode:"]').click();
-      await expect.poll(() => getHudMode(pageB)).toBe('Campaign Lock');
+      await expect.poll(() => getHudMode(pageB), { timeout: 5_000 }).toBe('Campaign Lock');
       await expect(pageB.getByRole('tab', { name: /2\. 2D Animation Lab/i })).toHaveCount(0);
 
       // Intentional reset propagates via StorageEvent to B
       await pageA.getByRole('button', { name: 'Reset learning progress' }).click();
       await pageA.getByRole('button', { name: 'Confirm reset learning progress' }).click();
-      await expect.poll(() => getHudXp(pageB)).toBe(0);
+      await expect.poll(() => getHudXp(pageB), { timeout: 5_000 }).toBe(0);
       expect(await getHudMode(pageB)).toBe('Campaign Lock');
 
       await context.close();
@@ -198,29 +262,43 @@ test.describe('NUMINA Cross-Tab Persistence, Campaign Sync, Keyboard Navigation 
   test('P0: duplicate one-time lab award across two tabs totals 15 XP across repeats and reloads', async ({
     browser,
   }) => {
-    const context = await browser.newContext();
-    const pageA = await context.newPage();
-    const pageB = await context.newPage();
+    for (const firstWriter of ['A', 'B'] as const) {
+      const context = await browser.newContext();
+      const pageA = await context.newPage();
+      const pageB = await context.newPage();
 
-    await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
-    await pageB.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageA.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await pageB.goto('/?topic=k2-counting-place-value&step=lab2d');
 
-    await pageA.getByRole('button', { name: /Record Lab Exploration/i }).click();
-    await expect.poll(() => getHudXp(pageA)).toBe(15);
+      await confirmBothInitialLabControlsReady(pageA, pageB);
 
-    await pageB.getByRole('button', { name: /Lab Exploration/i }).click();
-    await pageA.getByRole('button', { name: /Lab Exploration/i }).click();
-    await pageB.getByRole('button', { name: /Lab Exploration/i }).click();
+      const [firstPage, secondPage] = firstWriter === 'A' ? [pageA, pageB] : [pageB, pageA];
+      await getInitialLabButton(firstPage).click({ timeout: 5_000 });
+      await expectLabTerminalState(firstPage, 15);
 
-    await expect.poll(() => getHudXp(pageA)).toBe(15);
-    await expect.poll(() => getHudXp(pageB)).toBe(15);
+      await getLabActionButton(secondPage).click({ timeout: 5_000 });
+      await getLabActionButton(firstPage).click({ timeout: 5_000 });
+      await getLabActionButton(secondPage).click({ timeout: 5_000 });
 
-    await pageA.reload();
-    await pageB.reload();
-    expect(await getHudXp(pageA)).toBe(15);
-    expect(await getHudXp(pageB)).toBe(15);
+      await Promise.all([
+        expectLabTerminalState(pageA, 15),
+        expectLabTerminalState(pageB, 15),
+      ]);
 
-    await context.close();
+      await pageA.reload();
+      await pageB.reload();
+      await Promise.all([
+        expectLabTerminalState(pageA, 15),
+        expectLabTerminalState(pageB, 15),
+      ]);
+
+      await Promise.all([pageA.close(), pageB.close()]);
+      const pageC = await context.newPage();
+      await pageC.goto('/?topic=k2-counting-place-value&step=lab2d');
+      await expectLabTerminalState(pageC, 15);
+
+      await context.close();
+    }
   });
 
   test('P0: stale tab actions preserve progress and cannot resurrect records after intentional reset', async ({
